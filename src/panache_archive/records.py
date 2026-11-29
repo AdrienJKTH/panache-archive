@@ -9,14 +9,15 @@ where its five years take 110 MB, but a cell's five years read 0.65 KB where the
 values are the yearly assets' very hundredths (`check`).
 
 A record holds consecutive validated years of one grid: 2013-2019 on the grid centred on x.x0°
-(its first five years stop at 70° N: their northern rows are null), 2020 onwards on today's. An
-interim year stays read a year at a time; a longer record is built once the archive gains a
-validated year, and the reader takes the longest.
+(its first five years stop at 70° N: their northern rows are null), 2020 onwards on today's; as
+many as GitHub takes in one asset, less than 2 GiB: ozone's seven years of the first grid take
+2.6 GB, so they are two records. An interim year stays read a year at a time; a longer record is
+built once the archive gains a validated year, and the reader takes the longest.
 """
 
 import json
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -34,6 +35,12 @@ VALIDATED: Final = re.compile(r"cams-(?P<variable>[a-z0-9_]+)-(?P<year>\d{4})-va
 RECORD: Final = re.compile(r"cams-(?P<variable>[a-z0-9_]+)-(?P<first>\d{4})-(?P<last>\d{4})\.cells")
 BAND_ROWS: Final = 10
 """Rows read at once from every year: ~150 MB of hundredths for ozone's two statistics."""
+LIMIT: Final = 2**31
+"""Bytes a GitHub release asset must stay below."""
+GROWTH: Final = 1.3
+"""What a record weighs against its years, at most, for the pollutants near `LIMIT`: 1.14-1.24
+measured on the first records (2026-11-29), ozone 1.20; the small ones, up to 1.72, stay far
+below it."""
 CHECKED_CELLS: Final = 400
 """Cells of a record compared, every day, with their yearly assets, beside the grid's corners."""
 
@@ -60,23 +67,33 @@ class Record:
         return [f"cams-{self.variable}-{year}-validated.cells" for year in self.years]
 
 
-def planned(assets: Iterable[str], built: Iterable[str]) -> list[Record]:
-    """The records the validated assets among `assets` make that `built` lacks: for each
-    pollutant and grid, its longest run of consecutive years ending on the grid's last one, if it
-    holds two years or more (one year is as fast read from its own asset)."""
-    years: dict[str, set[int]] = {}
-    for name in assets:
+def planned(assets: Mapping[str, int], built: Iterable[str]) -> list[Record]:
+    """The records the validated assets among `assets` (their bytes by name) make that `built`
+    lacks. For each pollutant and grid, its run of consecutive years ending on the grid's last one
+    is cut, from its first year on, into as few records as stay below `LIMIT` once grown by
+    `GROWTH`: the records already built keep their years as the run grows. A part of one year
+    makes no record, its own asset being as fast to read."""
+    sizes: dict[str, dict[int, int]] = {}
+    for name, size in assets.items():
         found = VALIDATED.fullmatch(name)
         if found is not None:
-            years.setdefault(found["variable"], set()).add(int(found["year"]))
+            sizes.setdefault(found["variable"], {})[int(found["year"])] = size
     done = set(built)
     wanted: list[Record] = []
-    for variable, held in sorted(years.items()):
-        for era in _eras(held):
-            record = Record(variable, era[0], era[-1])
-            if len(era) >= 2 and record.name not in done:
-                wanted.append(record)
+    for variable, held in sorted(sizes.items()):
+        for era in _eras(set(held)):
+            for part in _parts(era, held):
+                record = Record(variable, part[0], part[-1])
+                if len(part) >= 2 and record.name not in done:
+                    wanted.append(record)
     return wanted
+
+
+def read_assets(listing: str) -> dict[str, int]:
+    """`name size` lines, as `gh release view --json assets` gives them, by name."""
+    return {
+        name: int(size) for name, size in (line.split() for line in listing.splitlines() if line)
+    }
 
 
 def matrix(records: Sequence[Record]) -> str:
@@ -128,6 +145,10 @@ def build(record: Record, folder: Path, out: Path, *, band_rows: int = BAND_ROWS
     out.parent.mkdir(parents=True, exist_ok=True)
     blocks = _blocks(header, paths, headers, band_rows)
     cells.write_frames(out, header, blocks, metadata=metadata)
+    if out.stat().st_size >= LIMIT:
+        raise ValueError(
+            f"{record.name} takes {out.stat().st_size} bytes: GitHub takes less than {LIMIT}"
+        )
     return out
 
 
@@ -174,6 +195,18 @@ def _eras(years: set[int]) -> Iterator[list[int]]:
         while run[0] - 1 in era:
             run.insert(0, run[0] - 1)
         yield run
+
+
+def _parts(era: Sequence[int], sizes: Mapping[int, int]) -> Iterator[list[int]]:
+    """`era`'s years cut from its first on, each part as long as it stays below `LIMIT`."""
+    part: list[int] = []
+    for year in era:
+        if part and (sum(sizes[y] for y in [*part, year]) * GROWTH) >= LIMIT:
+            yield part
+            part = []
+        part.append(year)
+    if part:
+        yield part
 
 
 def _check_years(record: Record, headers: Sequence[cells.Header]) -> None:
