@@ -117,8 +117,13 @@ jobs:
                 --dir validated --pattern "stations-*-$POLLUTANT.parquet"
             fi
             uv sync --locked
+            # The EEA's metadata answers 502 for days on end (2026-11-23, 2026-11-29): the copy
+            # Live stations keeps in its release stands in for it.
+            gh release download "$STATIONS" --repo "$GITHUB_REPOSITORY" --dir kept \
+              --pattern eea-metadata.csv.gz
             uv run panache-archive live-stations --pollutant "$POLLUTANT" \
-              --first-day "$FIRST" --last-day "$LAST" --out stations 2> stations.log | tail -3
+              --first-day "$FIRST" --last-day "$LAST" --metadata-copy kept/eea-metadata.csv.gz \
+              --out stations 2> stations.log | tail -3
           else
             uv run panache-archive private download --folder "$RELEASE" --pattern "innovations-$POLLUTANT.parquet" \
               --dir ledger
