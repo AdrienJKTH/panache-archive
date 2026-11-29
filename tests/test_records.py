@@ -14,6 +14,7 @@ LATS = np.round(30.0 + 0.1 * np.arange(3), 2)
 LONS = np.round(-25.0 + 0.1 * np.arange(11), 2)
 """Two frames a row in the yearly assets (8 and 3 cells), eleven in a record."""
 OZONE = Record("ozone", 2016, 2018)
+MB = 1_000_000
 
 
 def _year(folder: Path, variable: str, year: int, *, rows: int = 3, statistics: int = 2) -> Path:
@@ -51,7 +52,7 @@ def test_plans_a_record_per_pollutant_and_grid() -> None:
         "cams-pm10-2025-interim.parquet",
     ]
 
-    planned = records.planned(assets, built=[])
+    planned = records.planned(dict.fromkeys(assets, MB), built=[])
 
     assert [r.name for r in planned] == [
         "cams-dust-2016-2019.cells",
@@ -64,7 +65,7 @@ def test_plans_a_record_per_pollutant_and_grid() -> None:
 def test_plans_only_what_is_not_built_and_holds_two_years() -> None:
     assets = [f"cams-pm10-{year}-validated.cells" for year in (2013, 2018, 2019, 2020)]
 
-    planned = records.planned(assets, built=["cams-pm10-2018-2019.cells"])
+    planned = records.planned(dict.fromkeys(assets, MB), built=["cams-pm10-2018-2019.cells"])
 
     assert planned == []
 
@@ -72,7 +73,67 @@ def test_plans_only_what_is_not_built_and_holds_two_years() -> None:
 def test_a_record_runs_back_from_its_grid_s_last_year() -> None:
     assets = [f"cams-no2-{year}-validated.cells" for year in (2020, 2022, 2023, 2024)]
 
-    assert records.planned(assets, built=[]) == [Record("no2", 2022, 2024)]
+    assert records.planned(dict.fromkeys(assets, MB), built=[]) == [Record("no2", 2022, 2024)]
+
+
+# Ozone's yearly assets, in bytes, as cams-europe-v1 held them on 2026-11-29.
+OZONE_SIZES = {
+    2013: 305_212_175,
+    2014: 302_068_945,
+    2015: 308_917_264,
+    2016: 306_273_034,
+    2017: 305_014_694,
+    2018: 320_109_657,
+    2019: 319_734_610,
+    2020: 315_061_302,
+    2021: 318_159_788,
+    2022: 319_204_802,
+    2023: 322_960_332,
+    2024: 321_193_322,
+}
+
+
+def test_a_record_stays_below_what_github_takes() -> None:
+    assets = {f"cams-ozone-{y}-validated.cells": size for y, size in OZONE_SIZES.items()}
+
+    planned = records.planned(assets, built=[])
+
+    # Seven years of the first grid would take 2.6 GB: two records. Five of the second fit.
+    assert [r.name for r in planned] == [
+        "cams-ozone-2013-2017.cells",
+        "cams-ozone-2018-2019.cells",
+        "cams-ozone-2020-2024.cells",
+    ]
+
+
+def test_the_records_built_keep_their_years_as_the_archive_grows() -> None:
+    sizes = {**OZONE_SIZES, 2025: 320_000_000, 2026: 320_000_000}
+    assets = {f"cams-ozone-{y}-validated.cells": size for y, size in sizes.items()}
+    built = [
+        "cams-ozone-2013-2017.cells",
+        "cams-ozone-2018-2019.cells",
+        "cams-ozone-2020-2024.cells",
+    ]
+
+    assert records.planned(assets, built) == [Record("ozone", 2025, 2026)]
+
+
+def test_a_record_too_large_for_github_is_refused(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(records, "LIMIT", 1000)
+
+    with pytest.raises(ValueError, match="GitHub takes less than 1000"):
+        records.build(OZONE, folder, folder / OZONE.name)
+
+
+def test_reads_the_assets_and_their_sizes() -> None:
+    listing = "cams-ozone-2016-validated.cells 305120877\ncams-pm10-2019-validated.cells 12\n"
+
+    assert records.read_assets(listing) == {
+        "cams-ozone-2016-validated.cells": 305_120_877,
+        "cams-pm10-2019-validated.cells": 12,
+    }
 
 
 def test_the_matrix_names_each_record_and_its_sources() -> None:
@@ -194,7 +255,7 @@ def test_the_commands_plan_build_and_check(
     folder: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     listing = tmp_path / "assets.txt"
-    listing.write_text("\n".join(OZONE.sources) + "\ncams-pm10-2019-validated.cells\n")
+    listing.write_text("".join(f"{name} {MB}\n" for name in OZONE.sources))
 
     assert main(["records-plan", "--assets", str(listing)]) == 0
     [job] = json.loads(capsys.readouterr().out)

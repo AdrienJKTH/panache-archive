@@ -53,7 +53,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$SOURCES" --json assets --jq '.assets[].name' > assets.txt
+          gh release view "$SOURCES" --json assets --jq '.assets[] | "\(.name) \(.size)"' \
+            > assets.txt
           gh release view "$RELEASE" --json assets --jq '.assets[].name' > built.txt
       - name: Plan
         id: plan

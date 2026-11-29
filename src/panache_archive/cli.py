@@ -130,7 +130,7 @@ def _supervise(args: argparse.Namespace) -> int:
 
 
 def _records_plan(args: argparse.Namespace) -> int:
-    assets = Path(args.assets).read_text(encoding="utf-8").split()
+    assets = records.read_assets(Path(args.assets).read_text(encoding="utf-8"))
     built = Path(args.built).read_text(encoding="utf-8").split() if args.built else []
     variables = {v.strip() for v in args.variables.split(",") if v.strip()} - {"all"}
     wanted = [r for r in records.planned(assets, built) if not variables or r.variable in variables]
@@ -549,7 +549,9 @@ def _parser() -> argparse.ArgumentParser:
     records_planning = commands.add_parser(
         "records-plan", help="print the matrix of the records still missing (D134)"
     )
-    records_planning.add_argument("--assets", required=True, help="cams-europe-v1's assets")
+    records_planning.add_argument(
+        "--assets", required=True, help="cams-europe-v1's assets, `name size` a line"
+    )
     records_planning.add_argument("--built", help="a file listing the records already built")
     records_planning.add_argument("--variables", default="all", help="`all`, or pm10,ozone...")
     records_planning.set_defaults(run=_records_plan)
