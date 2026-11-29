@@ -11,11 +11,13 @@ name: Live innovations
 #
 # With `seed`, the asset starts again: from the fields D90's experiment read (2024-2025, the
 # validated stations; artifacts of `Assimilation experiment`'s runs below, kept 90 days from
-# 2026-11-12), then the live stations of `first_day` to `last_day`, built here by
-# `panache-archive live-stations` (one download pass however many days) rather than read from
-# stations-live-v1, which keeps 300 days. Otherwise it grows from the release's live days of
-# `first_day` to `last_day` (default: the three days before today, the days `Live stations`
-# rebuilds each morning), a later build of a day replacing the earlier one.
+# 2026-11-12), or for NO₂, which D90 did not read, from the validated stations of
+# downscaling-europe-v1 (Panache's D138), then the live stations of `first_day` to `last_day`,
+# built here by `panache-archive live-stations` (one download pass however many days) rather
+# than read from stations-live-v1, which keeps 240 days; the ledger keeps the last 366 days of
+# them all. Otherwise it grows from the release's live days of `first_day` to `last_day`
+# (default: the three days before today, the days `Live stations` rebuilds each morning), a
+# later build of a day replacing the earlier one. `pollutants` limits a run to some of them.
 #
 # Dispatched by `Live stations` once it has published, over the days it built, so that the days
 # an outage held back are caught up (Adrien's go, 2026-11-22 and 2026-11-26); by hand for a seed
@@ -37,6 +39,9 @@ on:
       last_day:
         description: "The last live UTC day, ISO (default: yesterday)"
         default: ""
+      pollutants:
+        description: "The pollutants, a JSON list"
+        default: '["pm2_5", "pm10", "nitrogen_dioxide", "ozone"]'
 
 concurrency:
   group: live-innovations
@@ -64,16 +69,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - pollutant: pm2_5
-            fields_run: "43597317843"
-          - pollutant: pm10
-            fields_run: "43597323529"
-          - pollutant: ozone
-            fields_run: "43597328744"
+        pollutant: ${{ fromJSON(inputs.pollutants || '["pm2_5", "pm10", "nitrogen_dioxide", "ozone"]') }}
     env:
       POLLUTANT: ${{ matrix.pollutant }}
       SEED: ${{ inputs.seed }}
+      # D90's fields, a seed's start; NO₂ has none and starts from the validated stations.
+      FIELDS_RUN: ${{ fromJSON('{"pm2_5":"43597317843","pm10":"43597323529","ozone":"43597328744"}')[matrix.pollutant] }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -103,14 +104,18 @@ jobs:
         run: uv sync --locked
       - name: Fetch the fields or the ledger, and the live stations
         env:
-          FIELDS_RUN: ${{ matrix.fields_run }}
           FIRST: ${{ steps.days.outputs.first }}
           LAST: ${{ steps.days.outputs.last }}
         run: |
-          mkdir -p fields ledger stations
+          mkdir -p fields validated ledger stations
           if [[ "$SEED" == true ]]; then
-            gh run download "$FIELDS_RUN" --repo "$GITHUB_REPOSITORY" \
-              --name "assimilation-fields-$POLLUTANT" --dir fields
+            if [[ -n "$FIELDS_RUN" ]]; then
+              gh run download "$FIELDS_RUN" --repo "$GITHUB_REPOSITORY" \
+                --name "assimilation-fields-$POLLUTANT" --dir fields
+            else
+              gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" \
+                --dir validated --pattern "stations-*-$POLLUTANT.parquet"
+            fi
             uv sync --locked
             uv run panache-archive live-stations --pollutant "$POLLUTANT" \
               --first-day "$FIRST" --last-day "$LAST" --out stations 2> stations.log | tail -3
@@ -125,12 +130,13 @@ jobs:
               day=$(date -u -d "$day + 1 day" +%F)
             done
           fi
-          ls -l fields ledger stations | tail -8
+          ls -l fields validated ledger stations | tail -8
       - name: Update the ledger
         run: |
           args=(update --pollutant "$POLLUTANT" --stations stations --out dist)
-          if [[ "$SEED" == true ]]; then args+=(--fields "fields/fields-$POLLUTANT.npz")
-          else args+=(--ledger "ledger/innovations-$POLLUTANT.parquet"); fi
+          if [[ "$SEED" != true ]]; then args+=(--ledger "ledger/innovations-$POLLUTANT.parquet")
+          elif [[ -n "$FIELDS_RUN" ]]; then args+=(--fields "fields/fields-$POLLUTANT.npz")
+          else args+=(--validated validated); fi
           # What it prints is the ledger's own statistics: kept in the private dataset below,
           # not in the public summary.
           /tmp/panache/bin/panache-assimilation-innovations "${args[@]}" > "update-$POLLUTANT.txt" \
