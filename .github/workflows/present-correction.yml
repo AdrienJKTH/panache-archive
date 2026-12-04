@@ -1,10 +1,9 @@
 name: Correction of the present's 1 km
 
-# Panache's P7: would the day's stations correct the 1 km maps of ozone (Panache's D135) or NO₂
-# (D138) as they correct the ~11 km ones (D97)? `panache-downscaling-present-correction` runs
-# D97's held-out check
-# on the same station-days twice: CAMS's stream, and the 1 km model of the present in its place,
-# each before and after the correction. It reads the stations' ledger (the private dataset's
+# Panache's P7: would the day's stations correct the 1 km maps (ozone, Panache's D135; NO₂,
+# D141) as they correct the ~11 km ones (D97)? `panache-downscaling-present-correction` runs
+# D97's held-out check on the same station-days twice: CAMS's stream, and the 1 km model of the
+# present in its place, each before and after the correction. It reads the stations' ledger (the private dataset's
 # innovations-live-v1), the downscaling's inputs, and CAMS's stream and IFS from Open-Meteo's
 # public bucket on AWS.
 #
@@ -26,7 +25,7 @@ on:
       pollutant:
         description: "The pollutant judged"
         type: choice
-        options: [ozone, nitrogen_dioxide]
+        options: [ozone, nitrogen_dioxide, pm2_5, pm10]
         default: ozone
 
 permissions:

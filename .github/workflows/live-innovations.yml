@@ -12,7 +12,7 @@ name: Live innovations
 # With `seed`, the asset starts again: from the fields D90's experiment read (2024-2025, the
 # validated stations; artifacts of `Assimilation experiment`'s runs below, kept 90 days from
 # 2026-11-12), or for NO₂, which D90 did not read, from the validated stations of
-# downscaling-europe-v1 (Panache's D138), then the live stations of `first_day` to `last_day`,
+# downscaling-europe-v1 (Panache's D141), then the live stations of `first_day` to `last_day`,
 # built here by `panache-archive live-stations` (one download pass however many days) rather
 # than read from stations-live-v1, which keeps 240 days; the ledger keeps the last 366 days of
 # them all. Otherwise it grows from the release's live days of `first_day` to `last_day`

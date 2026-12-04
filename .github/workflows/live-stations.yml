@@ -5,7 +5,7 @@ name: Live stations
 # UTC day, of the validated assets' schema (`panache-archive live-stations`, Panache's D92). Every
 # file of the service is downloaded once a pollutant (~2,000 points, a year's hours each), so a
 # range of days costs what a day costs. A release holds at most 1,000 assets: days older than
-# KEEP_DAYS are deleted (240 days of four pollutants since NO₂ joined, Panache's D138), the
+# KEEP_DAYS are deleted (240 days of four pollutants since NO₂ joined, Panache's D141), the
 # validated hours replacing them in the autumn of the next year. It
 # runs each morning at 06:40 UTC and starts from the day after the last one every pollutant has
 # published when that is older than the day before yesterday (an outage), within CATCH_UP_DAYS.
