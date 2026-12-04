@@ -274,6 +274,12 @@ def _present_joins(args: argparse.Namespace) -> int:
     return 0
 
 
+def _present_superseded(args: argparse.Namespace) -> int:
+    names = Path(args.files).read_text(encoding="utf-8").splitlines()
+    print(json.dumps(fine_present.superseded(names)))
+    return 0
+
+
 def _present_forecasts(args: argparse.Namespace) -> int:
     names = Path(args.files).read_text(encoding="utf-8").splitlines()
     today = date.fromisoformat(args.today)
@@ -693,6 +699,11 @@ def _parser() -> argparse.ArgumentParser:
         planning.add_argument("--files", required=True, help="the folder's names, one a line")
         planning.add_argument("--today", required=True, help="the day it is, ISO")
         planning.set_defaults(run=run)
+    dropping = commands.add_parser(
+        "present-superseded", help="the present's 1 km files held better elsewhere, as JSON"
+    )
+    dropping.add_argument("--files", required=True, help="the folder's names, one a line")
+    dropping.set_defaults(run=_present_superseded)
     privately.add_parser(
         "used", help="the bytes the private dataset takes of the quota, history included"
     ).set_defaults(run=_private_used)

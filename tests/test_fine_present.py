@@ -115,3 +115,66 @@ def test_the_cli_says_which_forecasts_to_make_and_drop(
 
     assert cli.main(["present-forecasts", "--files", str(files), "--today", "2026-11-28"]) == 0
     assert json.loads(capsys.readouterr().out) == {"build": [NO2, "ozone"], "stale": [old]}
+
+
+OZONE_PRESENT = [
+    "downscaled-ozone-present-2026-10-01-to-2026-10-31.days",
+    "downscaled-ozone-present-2026-11-01-to-2026-11-27.days",
+    "downscaled-ozone-present-2026-11-28-to-2026-11-28.days",
+]
+
+
+def test_once_a_pollutant_has_corrected_files_only_those_count() -> None:
+    names = [*OZONE_PRESENT, "downscaled-ozone-corrected-2026-10-01-to-2026-10-31.days"]
+
+    planned = fine_present.missing(names, date(2026, 11, 29))
+
+    assert planned == [
+        Span("ozone", date(2026, 11, 1), date(2026, 11, 28)),
+    ]
+    assert fine_present.missing(OZONE_PRESENT, date(2026, 11, 29)) == []
+
+
+def test_a_stream_s_file_whose_days_are_all_corrected_is_superseded() -> None:
+    names = [
+        *OZONE_PRESENT,
+        "downscaled-ozone-corrected-2026-10-01-to-2026-10-31.days",
+        "downscaled-ozone-corrected-2026-11-01-to-2026-11-20.days",
+        "downscaled-ozone-corrected-2026-11-21-to-2026-11-27.days",
+        f"downscaled-{NO2}-present-2026-11-01-to-2026-11-27.days",
+    ]
+
+    assert fine_present.superseded(names) == [
+        "downscaled-ozone-present-2026-10-01-to-2026-10-31.days",
+        "downscaled-ozone-present-2026-11-01-to-2026-11-27.days",
+    ]
+
+
+def test_a_pass_s_file_within_a_month_drawn_again_is_superseded() -> None:
+    names = [
+        "downscaled-pm10-corrected-2026-11-01-to-2026-11-28.days",
+        "downscaled-pm10-corrected-2026-11-28-to-2026-11-28.days",
+        "downscaled-pm10-corrected-2026-11-29-to-2026-11-29.days",
+    ]
+
+    assert fine_present.superseded(names) == [
+        "downscaled-pm10-corrected-2026-11-28-to-2026-11-28.days"
+    ]
+
+
+def test_a_month_s_corrected_parts_join_apart_from_the_stream_s(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    names = [
+        "downscaled-pm10-corrected-2026-11-01-to-2026-11-27.days",
+        "downscaled-pm10-corrected-2026-11-28-to-2026-11-30.days",
+        "downscaled-pm10-present-2026-11-01-to-2026-11-15.days",
+    ]
+    files = tmp_path / "files.txt"
+    files.write_text("\n".join(names), encoding="utf-8")
+
+    (join,) = fine_present.joins(names, date(2026, 12, 1))
+    assert cli.main(["present-superseded", "--files", str(files)]) == 0
+
+    assert join.whole.name == "downscaled-pm10-corrected-2026-11-01-to-2026-11-30.days"
+    assert json.loads(capsys.readouterr().out) == [names[2]]

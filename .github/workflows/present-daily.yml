@@ -1,12 +1,16 @@
 name: Daily 1 km of the present
 
-# Panache's P7, step 4: keeps the 1 km maps of NO2 and ozone current (the private dataset's
-# downscaled-live-v1). Each pass maps the days after the last file up to yesterday, from CAMS's
-# daily stream and IFS (`panache-downscaling-present-maps map`, the models the pilot trained), a
-# new file never a rewritten one, since the quota counts every revision. Once a month is over, its
-# files are joined into one and the parts deleted. What to do is read from the file names
-# (`panache-archive present-plan | present-joins`). Nothing Panache computes is in a release, an
-# artifact or the log (D114).
+# Panache's P7, step 4: keeps the 1 km maps of the four pollutants current (D136, the private
+# dataset's downscaled-live-v1). Each pass maps the days after the last file up to yesterday, from
+# CAMS's daily stream and IFS (`panache-downscaling-present-maps map`, the models the pilots
+# trained), a new file never a rewritten one, since the quota counts every revision. Once a month
+# is over, its files are joined into one and the parts deleted. What to do is read from the file
+# names (`panache-archive present-plan | present-joins`). Nothing Panache computes is in a
+# release, an artifact or the log (D114).
+#
+# A pollutant the day's stations correct (Panache's D140, from the stations' ledger of
+# innovations-live-v1) is drawn and corrected in one pass, into `corrected` files, up to the
+# ledger's last day; a stream's file whose days are all corrected is then deleted.
 #
 # Then today to J+3 from CAMS's latest run, a forecast file a run, the older ones deleted.
 # Above LIMIT_BYTES of the private quota the pass stops before writing anything: the quota is
@@ -34,6 +38,7 @@ permissions:
 
 env:
   FOLDER: downscaled-live-v1  # a folder of the private dataset
+  LEDGERS: innovations-live-v1  # another: the stations' day-to-day innovations (D95)
   LIMIT_BYTES: 95000000000
 
 jobs:
@@ -100,7 +105,7 @@ jobs:
           uv pip install --python /tmp/panache/bin/python ./panache/backend
       - name: Install the archive's tools
         run: uv sync --locked
-      - name: Fetch the fixed layers and the live model
+      - name: Fetch the fixed layers, the live model and the stations' ledger
         env:
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -109,15 +114,28 @@ jobs:
             --pattern static-europe-1km.npz
           uv run panache-archive private download --folder "$FOLDER" \
             --pattern "downscaling-present-$POLLUTANT.lgb.txt" --dir models
+          mkdir -p ledgers
+          if uv run panache-archive private list --folder "$LEDGERS" \
+            | grep -qx "innovations-$POLLUTANT.parquet"; then
+            uv run panache-archive private download --folder "$LEDGERS" \
+              --pattern "innovations-$POLLUTANT.parquet" --dir ledgers
+          fi
       - name: Map the days
+        # With its stations' ledger, a pollutant the stations correct gets a corrected file up to
+        # the ledger's last day, or none if the ledger stops before (Panache's D140).
         run: |
           /tmp/panache/bin/panache-downscaling-present-maps map --europe inputs \
-            --pollutant "$POLLUTANT" --models models --first "$FIRST" --last "$LAST" --out maps \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            --pollutant "$POLLUTANT" --models models --ledgers ledgers --first "$FIRST" \
+            --last "$LAST" --out maps | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep them, privately
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: uv run panache-archive private upload --folder "$FOLDER" maps/*
+        run: |
+          shopt -s nullglob
+          built=(maps/*.days)
+          if [[ ${#built[@]} -gt 0 ]]; then
+            uv run panache-archive private upload --folder "$FOLDER" "${built[@]}"
+          fi
 
   forecast:
     name: ${{ matrix.pollutant }} ahead
@@ -191,6 +209,16 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           uv run panache-archive private list --folder "$FOLDER" > files.txt
+          # First the files held better elsewhere: the stream's days once corrected, a pass's
+          # days within a month drawn again (Panache's D140). Only these names: without any,
+          # the whole folder would go.
+          mapfile -t old < <(uv run panache-archive present-superseded --files files.txt \
+            | jq -r '.[]')
+          if [[ ${#old[@]} -gt 0 ]]; then
+            uv run panache-archive private delete --folder "$FOLDER" "${old[@]}"
+            echo "${#old[@]} superseded files deleted" >> "$GITHUB_STEP_SUMMARY"
+            uv run panache-archive private list --folder "$FOLDER" > files.txt
+          fi
           uv run panache-archive present-joins --files files.txt --today "$(date -u +%F)" > joins.json
           echo "months=$(jq length joins.json)" >> "$GITHUB_OUTPUT"
           echo "$(jq length joins.json) months to join" >> "$GITHUB_STEP_SUMMARY"
