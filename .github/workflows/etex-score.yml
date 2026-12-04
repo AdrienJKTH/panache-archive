@@ -70,7 +70,8 @@ jobs:
         # Not in the release: the JRC states no licence for it. 32 kB, checked against its SHA-256.
         if: inputs.experiment == '2'
         run: |
-          curl --fail --silent --show-error --location --retry 3 --output etex/pmcp.datv1.2 \
+          curl --fail --silent --show-error --location --retry 3 \
+            --user-agent "Mozilla/5.0" --output etex/pmcp.datv1.2 \
             https://remon.jrc.ec.europa.eu/past_activities/etex/site/database/ETEX_release2/pmcp.datv1.2
           echo "109255154f452b0f80cf850e7536d58109b64ae35a81ded4af7f1c81e324c1f1  etex/pmcp.datv1.2" \
             | sha256sum --check --strict
