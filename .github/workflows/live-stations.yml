@@ -5,7 +5,8 @@ name: Live stations
 # UTC day, of the validated assets' schema (`panache-archive live-stations`, Panache's D92). Every
 # file of the service is downloaded once a pollutant (~2,000 points, a year's hours each), so a
 # range of days costs what a day costs. A release holds at most 1,000 assets: days older than
-# KEEP_DAYS are deleted, the validated hours replacing them in the autumn of the next year. It
+# KEEP_DAYS are deleted (240 days of four pollutants since NO₂ joined, Panache's D141), the
+# validated hours replacing them in the autumn of the next year. It
 # runs each morning at 06:40 UTC and starts from the day after the last one every pollutant has
 # published when that is older than the day before yesterday (an outage), within CATCH_UP_DAYS.
 # Once published, it dispatches `Live innovations` over the same days.
@@ -45,7 +46,7 @@ permissions:
 env:
   RELEASE: stations-live-v1
   METADATA_COPY: eea-metadata.csv.gz
-  KEEP_DAYS: 300
+  KEEP_DAYS: 240
   CATCH_UP_DAYS: 30
   GH_TOKEN: ${{ github.token }}
 
@@ -71,7 +72,7 @@ jobs:
             floor=$(date -u -d "$CATCH_UP_DAYS days ago" +%F)
             names=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE" --paginate \
               --jq '.assets[].name | select(startswith("stations-live-"))')
-            for pollutant in pm2_5 pm10 ozone; do
+            for pollutant in pm2_5 pm10 nitrogen_dioxide ozone; do
               latest=$({ grep -oE "^stations-live-$pollutant-[0-9]{4}-[0-9]{2}-[0-9]{2}" <<< "$names" \
                 || true; } | sort | tail -1)
               if [[ -n "$latest" ]]; then
@@ -99,7 +100,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pollutant: [pm2_5, pm10, ozone]
+        pollutant: [pm2_5, pm10, nitrogen_dioxide, ozone]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
