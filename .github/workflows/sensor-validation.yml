@@ -76,7 +76,12 @@ jobs:
       - name: Reach the archive
         continue-on-error: true
         run: |
-          getent ahosts archive.sensor.community | head -4
+          for url in https://data.sensor.community/ https://api.sensor.community/ \
+            https://sensor.community/en/ http://archive.sensor.community/ \
+            https://archive.sensor.community:8443/ https://zenodo.org/ https://huggingface.co/; do
+            curl -4 -sS -m 25 -o /dev/null -I "$url" -w "$url %{http_code} %{remote_ip}\n" \
+              || echo "$url failed"
+          done
           for family in -4 -6; do
             echo "== curl $family"
             curl "$family" -sS -m 40 -o /dev/null -I https://archive.sensor.community/csv_per_month/ \
