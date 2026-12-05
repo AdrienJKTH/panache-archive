@@ -94,6 +94,7 @@ def test_the_models_and_the_experiments_are_private() -> None:
     assert private.is_private("downscaled-europe-v1", "downscaled-ozone-2021.days")
     assert private.is_private("maps-live-v1", "live.json")
     assert private.is_private("seasons-europe-v1")
+    assert private.is_private("sensor-validation-v1", "sensor-days-2025-04.parquet")
     assert not private.is_private("downscaling-europe-v1", "static-europe-1km.npz")
     assert not private.is_private("downscaling-europe-v1", "stations-FR-pm10.parquet")
     assert not private.is_private("stations-live-v1")
