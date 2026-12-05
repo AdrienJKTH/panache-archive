@@ -4,6 +4,9 @@ name: ETEX score
 # `panache-etex` runs D86's particles forward from Monterfil through `etex-v1`'s ERA5 of October
 # 1994 (built by the `ETEX` workflow), compares them with DATEM's measurements of the tracer
 # and writes the report (DATEM's statistics and the arrivals) as the run's summary and artifact.
+# With `experiment: 2` it does the same for ETEX-2 (Panache's D146, check D3 of D143): ERA5 of
+# November 1994 from `etex-v2` (the `ETEX-2` workflow), the stations' coordinates from `etex-v1`,
+# and the tracer's table read from the JRC's server, checked against its SHA-256 and not kept.
 
 on:
   workflow_dispatch:
@@ -17,9 +20,14 @@ on:
       seed:
         description: "The random walk's seed"
         default: "1994"
+      experiment:
+        description: "1 for ETEX-1 (October 1994), 2 for ETEX-2 (November 1994)"
+        type: choice
+        options: ["1", "2"]
+        default: "1"
 
 concurrency:
-  group: etex-score-${{ inputs.panache }}
+  group: etex-score-${{ inputs.experiment }}-${{ inputs.panache }}
   cancel-in-progress: false
 
 permissions:
@@ -46,25 +54,44 @@ jobs:
         run: |
           uv venv /tmp/panache --python 3.12
           uv pip install --python /tmp/panache/bin/python ./panache/backend
-      - name: Take etex-v1
+      - name: Take the release's files
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download etex-v1 --repo "$GITHUB_REPOSITORY" --dir etex
+          EXPERIMENT: ${{ inputs.experiment }}
+        run: |
+          if [ "$EXPERIMENT" = 2 ]; then
+            gh release download etex-v2 --repo "$GITHUB_REPOSITORY" --dir etex
+            gh release download etex-v1 --repo "$GITHUB_REPOSITORY" --dir etex \
+              --pattern etex-stations.txt
+          else
+            gh release download etex-v1 --repo "$GITHUB_REPOSITORY" --dir etex
+          fi
+      - name: Take the JRC's ETEX-2 table
+        # Not in the release: the JRC states no licence for it. 32 kB, checked against its SHA-256.
+        if: inputs.experiment == '2'
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            --user-agent "Mozilla/5.0" --output etex/pmcp.datv1.2 \
+            https://remon.jrc.ec.europa.eu/past_activities/etex/site/database/ETEX_release2/pmcp.datv1.2
+          echo "109255154f452b0f80cf850e7536d58109b64ae35a81ded4af7f1c81e324c1f1  etex/pmcp.datv1.2" \
+            | sha256sum --check --strict
       - name: Score
         env:
           PARTICLES: ${{ inputs.particles }}
           SEED: ${{ inputs.seed }}
+          EXPERIMENT: ${{ inputs.experiment }}
         run: |
           set -o pipefail
           [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
           /usr/bin/time -f "%e s, %M kB" -o took.txt /tmp/panache/bin/panache-etex --data etex \
-            --particles "$PARTICLES" --seed "$SEED" --out etex.md > /dev/null
+            --experiment "$EXPERIMENT" --particles "$PARTICLES" --seed "$SEED" --out etex.md \
+            > /dev/null
           cat etex.md >> "$GITHUB_STEP_SUMMARY"
           echo "Ran in $(cat took.txt)." >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: etex-score
+          name: etex-score-${{ inputs.experiment }}
           path: etex.md
           if-no-files-found: ignore
