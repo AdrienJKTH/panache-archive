@@ -1,0 +1,6 @@
+The vegetation fires NASA FIRMS saw over Europe and the Mediterranean, one file a year, for [Panache](https://github.com/AdrienJKTH/panache)'s check of its smoke cases against fires along the air's path (its D143, check D2). Built by the `Dust and smoke check` workflow (`panache-dust-smoke-check fetch-firms`), without a key, from FIRMS's yearly country files.
+
+- **Assets**: `firms-fires-<year>.parquet`, 2013-2025, and `firms-missing-<year>.txt`, the country files FIRMS did not serve under the name asked (none is guessed).
+- **Columns**: `lat`, `lon` (float32, the pixel's centre), `time` (int64, seconds since 1970-01-01 UTC, to the minute), `frp` (float32, fire radiative power, MW), `satellite` (N for Suomi-NPP, Terra, Aqua) and `instrument` (`VIIRS` 375 m, `MODIS` 1 km).
+- **Content**: the standard archive's (`SP`) detections of a presumed vegetation fire (`type` 0; volcanoes, other static land sources and offshore detections are left out), over 54 countries from Iceland to Egypt and from Portugal to Azerbaijan. Russia, Iraq and Iran are not read.
+- **Source**: NASA FIRMS (Earth Observation Data, NASA's Land, Atmosphere Near real-time Capability for EOS, LANCE), https://firms.modaps.eosdis.nasa.gov, open data: acknowledge NASA's FIRMS when using it.
