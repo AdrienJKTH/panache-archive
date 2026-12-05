@@ -30,6 +30,7 @@ import json
 import logging
 import re
 import shutil
+import threading
 import urllib.request
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Callable, Sequence
@@ -78,6 +79,10 @@ ATTRIBUTION: Final = (
 )
 
 logger = logging.getLogger(__name__)
+
+NETCDF_LOCK: Final = threading.Lock()
+"""netCDF-C and HDF5 are not thread-safe: two orbits read at once crashed the first run (exit 139).
+The downloads and the binning run in parallel; the files are opened one at a time."""
 
 Fetch = Callable[[str], bytes]
 """Answers a URL with its body."""
@@ -256,7 +261,9 @@ def read_one(
     path = workdir / orbit.key.rpartition("/")[2]
     try:
         fetch_file(orbit.url, path)
-        return bin_pixels(read(path))
+        with NETCDF_LOCK:
+            pixels = read(path)
+        return bin_pixels(pixels)
     finally:
         path.unlink(missing_ok=True)
 

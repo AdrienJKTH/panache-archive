@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -307,3 +308,32 @@ def test_an_orbit_meets_the_window_by_its_span() -> None:
     assert orbit(day.replace(hour=8), day.replace(hour=9, minute=30)).sees_europe()
     assert not orbit(day.replace(hour=7), day.replace(hour=8, minute=59)).sees_europe()
     assert not orbit(day.replace(hour=16, minute=45), day.replace(hour=18)).sees_europe()
+
+
+def test_orbits_are_opened_one_at_a_time(tmp_path: Path) -> None:
+    """netCDF-C is not thread-safe: two orbits read at once crashed the first run."""
+    names = [orbit_name("20250201T104340", "20250201T122511", 39700 + n) for n in range(8)]
+    inside = []
+    overlaps = []
+
+    def read(_path: Path) -> tropomi.Pixels:
+        inside.append(1)
+        overlaps.append(len(inside))
+        time.sleep(0.01)
+        inside.pop()
+        return tropomi.Pixels(np.array([45.76]), np.array([4.86]), np.array([1.0]))
+
+    def fetch(url: str) -> bytes:
+        return listing(*names) if url.split("/")[-2] == "01" else listing()
+
+    tropomi.build(
+        tropomi.TropomiJob(2025, 2),
+        tmp_path / "out",
+        tmp_path / "work",
+        fetch=fetch,
+        fetch_file=lambda _url, destination: destination.touch(),
+        read=read,
+    )
+
+    assert len(overlaps) == 8
+    assert max(overlaps) == 1
