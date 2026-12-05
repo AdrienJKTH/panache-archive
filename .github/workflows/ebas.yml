@@ -1,0 +1,125 @@
+name: EBAS tracers
+
+# Check D1 of Panache's D143: are the detective's dust and smoke calls met by a tracer of the cause?
+# EBAS (NILU's database of the EMEP and ACTRIS networks, CC BY 4.0) serves its validated filter
+# speciation over OpenDAP on THREDDS; `panache-validate-ebas collect` reads the samples of calcium
+# and iron (dust), levoglucosan and potassium (smoke) at every station and keeps them as one table
+# (`ebas-tracers.parquet`, its provenance `ebas-files.json`), the release ebas-v1, credited as the
+# licence asks (docs/ebas-release.md). `panache-validate-ebas report` then scores them against the
+# map of causes (`maps-europe-v1`, the private dataset) with S1's protocol (Panache's D115). Panache's
+# own backend does the work, checked out at the commit asked with the deploy key PANACHE_DEPLOY_KEY.
+# Dispatched, it publishes the release; labelling a pull request `pilot-ebas` collects and scores
+# without touching the release, the run's artifacts holding the series and the report.
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache whose backend runs the check"
+        default: main
+      limit:
+        description: "Read only this many candidate files (a trial); empty for all"
+        default: ""
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: ebas-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: ebas-v1
+  PUBLISH: ${{ github.event_name == 'workflow_dispatch' }}
+  # The map of causes it reads is in the private dataset (the client reads the token from here).
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  PANACHE: ${{ inputs.panache || vars.PANACHE_REF || 'main' }}
+
+jobs:
+  collect:
+    name: Collect EBAS's tracers
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'pilot-ebas'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ env.PANACHE }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Collect the tracers
+        env:
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          # shellcheck disable=SC2086 # the option is empty or two words
+          /tmp/panache/bin/panache-validate-ebas collect --out dist ${LIMIT:+--limit $LIMIT}
+          ls -l dist | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publish
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$RELEASE" > /dev/null 2>&1 \
+            || gh release create "$RELEASE" --title "EBAS speciation tracers (calcium, iron, levoglucosan, potassium)" \
+              --notes-file docs/ebas-release.md
+          gh release upload "$RELEASE" dist/ebas-tracers.parquet dist/ebas-files.json --clobber
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ebas-tracers
+          path: dist/
+          retention-days: 30
+
+  report:
+    name: Score against the map of causes
+    needs: collect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ env.PANACHE }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Take the series
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ebas-tracers
+          path: tracers
+      - name: The report
+        run: |
+          mkdir -p out
+          reading=()
+          if [ -f panache/docs/ebas-validation-reading.md ]; then
+            reading=(--reading panache/docs/ebas-validation-reading.md)
+          fi
+          /tmp/panache/bin/panache-validate-ebas report --tracers tracers \
+            --out out/ebas-validation.md "${reading[@]}"
+          head -c 6000 out/ebas-validation.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ebas-validation
+          path: out/
+          retention-days: 30
