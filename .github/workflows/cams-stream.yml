@@ -1,0 +1,153 @@
+name: CAMS stream
+run-name: >-
+  ${{ github.event_name == 'pull_request' && github.event.pull_request.title
+  || 'CAMS stream, the year under way' }}
+
+# Builds the year under way of CAMS Europe, a pollutant an asset, into the private release
+# cams-europe-stream-v1 (Panache's D142): the days since the reanalysis, from Open-Meteo's
+# open-data bucket (the first 24 hours of each daily run, CC BY 4.0), summed up for the whole
+# domain in the `.cells` format, one cell a frame, so that a new place's year under way takes two
+# small requests a pollutant where the bucket takes ~1,390 (Panache's D137). Each run builds the
+# year again up to the last day the stream holds final (yesterday at the latest: the bucket's last
+# hours are the latest run's forecast), publishes the new file, and deletes the earlier one.
+# Panache reads the days after it from the bucket. A pollutant already built to that day is not
+# built again, so a run with nothing new takes a minute.
+# Private (what Panache computes is not published, D114): never an artifact, never a GitHub
+# release. Labelling a pull request `pilot-cams-stream` builds ozone's first month of the year
+# and checks it, with its time, memory and size, and publishes nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      variables:
+        description: "`all`, or names such as pm10,ozone"
+        default: all
+  schedule:
+    - cron: "17 7 * * 3"
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: >-
+    cams-stream-${{ github.event_name == 'pull_request' && github.ref || 'build' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: cams-europe-stream-v1
+
+jobs:
+  plan:
+    name: Plan
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      superseded: ${{ steps.plan.outputs.superseded }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: List the assets already built
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private list --folder "$RELEASE" > built.txt
+      - name: Plan
+        id: plan
+        env:
+          VARIABLES: ${{ inputs.variables || 'all' }}
+        run: |
+          matrix=$(uv run panache-archive cams-stream-plan --variables "$VARIABLES" \
+            --built built.txt --superseded superseded.txt)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "superseded=$(paste -sd, superseded.txt)" >> "$GITHUB_OUTPUT"
+          echo "$matrix" | jq -r '"\(length) assets to build"' >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: ${{ matrix.asset }}
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: Build
+        env:
+          VARIABLE: ${{ matrix.variable }}
+          YEAR: ${{ matrix.year }}
+          LAST_DAY: ${{ matrix.last_day }}
+        run: >
+          uv run panache-archive cams-stream-build --variable "$VARIABLE" --year "$YEAR"
+          --last-day "$LAST_DAY" --out dist
+      - name: Check against the stream's hours
+        run: >
+          uv run panache-archive cams-stream-check dist/cams-stream-*
+          --summary "$GITHUB_STEP_SUMMARY"
+      - name: Publish, privately
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$RELEASE" dist/cams-stream-*
+
+  clean:
+    name: Delete the superseded assets
+    needs: [plan, build]
+    if: needs.plan.outputs.superseded != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: Delete
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SUPERSEDED: ${{ needs.plan.outputs.superseded }}
+        run: uv run panache-archive private delete --folder "$RELEASE" ${SUPERSEDED//,/ }
+
+  pilot:
+    name: Pilot, ozone's January
+    if: github.event_name == 'pull_request' && github.event.label.name == 'pilot-cams-stream'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: Build January, a month of ozone's mean and 8-hour maximum
+        run: |
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+          /usr/bin/time -f "%e %M" -o took.txt uv run panache-archive cams-stream-build \
+            --variable ozone --year 2026 --last-day 2026-01-31 --out dist > built.txt
+          read -r seconds kilobytes < took.txt
+          {
+            echo "| Asset | Wall time | Peak memory | Size |"
+            echo "|---|---|---|---|"
+            echo "| $(basename "$(cat built.txt)") | ${seconds} s | $((kilobytes / 1024)) MB | $(du -h "$(cat built.txt)" | cut -f1) |"
+            echo
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check against the stream's hours
+        run: >
+          uv run panache-archive cams-stream-check dist/cams-stream-*
+          --summary "$GITHUB_STEP_SUMMARY"
