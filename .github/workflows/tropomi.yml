@@ -1,0 +1,92 @@
+name: TROPOMI NO2
+
+# Bins Sentinel-5P's tropospheric NO2 columns on CAMS's 0.1° cells, a month a job (Panache's D143,
+# check D6). The orbits' files (~620 MB, ~6 a day over Europe) are read from the open bucket
+# `meeo-s5p` on AWS (no account), kept only while they are binned, and their pixels with a QA
+# above 0.75 summed per day and cell: a month is ~110 GB read in an hour or two, so one job a
+# month, four at a time. The assets go to the public release tropomi-v1 (the Sentinel data legal
+# notice allows redistribution with the source named).
+
+on:
+  workflow_dispatch:
+    inputs:
+      years:
+        description: "`all` (2019 to now), a year, or a span such as 2019-2025"
+        default: "2025"
+
+concurrency:
+  group: tropomi
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: tropomi-v1
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: Make sure the release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release view "$RELEASE" > /dev/null 2>&1
+          || gh release create "$RELEASE" --title "TROPOMI tropospheric NO2 on CAMS's 0.1° cells"
+          --notes-file docs/tropomi-release.md
+      - name: List the assets already built
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "$RELEASE" --json assets --jq '.assets[].name' > built.txt
+      - name: Plan
+        id: plan
+        env:
+          YEARS: ${{ inputs.years }}
+        run: |
+          matrix=$(uv run panache-archive tropomi-plan --years "$YEARS" --built built.txt)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "$matrix" | jq -r '"\(length) months to build"' >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: ${{ matrix.asset }}
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: Build
+        env:
+          YEAR: ${{ matrix.year }}
+          MONTH: ${{ matrix.month }}
+        run: |
+          uv run panache-archive tropomi-build --year "$YEAR" --month "$MONTH" --out dist
+          ls -l dist >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE" dist/tropomi-no2-* --clobber

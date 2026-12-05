@@ -4,7 +4,7 @@
 `live-compare`, `targets`, `static`, `private`,
 `fine`, `fine-plan`, `space`, `winds-plan`, `winds-build`, `surface-plan`, `surface-build`,
 `surface-pilot`, `emissions-plan`, `emissions-build`, `emissions-pilot`, `edgar-build` and
-`countries`, as
+`countries`, `tropomi-plan` and `tropomi-build`, as
 the workflows run them."""
 
 import argparse
@@ -45,6 +45,7 @@ from panache_archive import (
     supervise,
     surface,
     targets,
+    tropomi,
     winds,
 )
 from panache_archive.build import ALL_MONTHS, Job, build, read_metadata
@@ -270,6 +271,22 @@ def _merra2_plan(args: argparse.Namespace) -> int:
 def _merra2_build(args: argparse.Namespace) -> int:
     job = merra2.Merra2Job(year=args.year, months=_months(args.months))
     print(merra2.build(job, Path(args.out), merra2.token_fetch(_earthdata_token())))
+    return 0
+
+
+def _tropomi_plan(args: argparse.Namespace) -> int:
+    built = set(Path(args.built).read_text(encoding="utf-8").split()) if args.built else set()
+    today = date.today()
+    years = plan.parse_years(args.years) or range(tropomi.FIRST_YEAR, today.year + 1)
+    jobs = tropomi.plan(sorted(years), built, today)
+    print(json.dumps([{"asset": j.asset_name, "year": j.year, "month": j.month} for j in jobs]))
+    return 0
+
+
+def _tropomi_build(args: argparse.Namespace) -> int:
+    job = tropomi.TropomiJob(year=args.year, month=args.month)
+    with tempfile.TemporaryDirectory() as workdir:
+        print(tropomi.build(job, Path(args.out), Path(workdir)))
     return 0
 
 
@@ -700,6 +717,21 @@ def _parser() -> argparse.ArgumentParser:
     merra2_building.add_argument("--months", default="all", help="`all`, a month, or a span: 1-9")
     merra2_building.add_argument("--out", default="dist", help="where the asset is written")
     merra2_building.set_defaults(run=_merra2_build)
+
+    tropomi_planning = commands.add_parser(
+        "tropomi-plan", help="print the TROPOMI NO2 months still missing"
+    )
+    tropomi_planning.add_argument("--years", default="2025", help="`all`, a year, or a span")
+    tropomi_planning.add_argument("--built", help="a file listing the assets already built")
+    tropomi_planning.set_defaults(run=_tropomi_plan)
+
+    tropomi_building = commands.add_parser(
+        "tropomi-build", help="bin one month of TROPOMI's NO2 columns from the open bucket"
+    )
+    tropomi_building.add_argument("--year", required=True, type=int)
+    tropomi_building.add_argument("--month", required=True, type=int)
+    tropomi_building.add_argument("--out", default="dist", help="where the asset is written")
+    tropomi_building.set_defaults(run=_tropomi_build)
 
     winds_planning = commands.add_parser(
         "winds-plan", help="print the years whose ERA5 winds are out but not built"

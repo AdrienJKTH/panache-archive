@@ -1,0 +1,82 @@
+name: TROPOMI check
+
+# Panache's D143, check D6: does the pattern of the 1 km NO2 maps (and of CAMS) follow TROPOMI's
+# tropospheric columns? Run after `TROPOMI NO2` has built the year's months (the release
+# tropomi-v1). Panache's own backend does the work (`panache-tropomi-check run`, checked out at
+# the commit asked with the deploy key PANACHE_DEPLOY_KEY): it reads the year's 1 km maps from the
+# private dataset (HF_TOKEN) and CAMS from the archive's releases, lays both on TROPOMI's 0.1°
+# cells and scores the pattern, overall, by season, by country and along the urban-rural
+# gradient. Nothing is published: the run's artifact is `report.md` (which Panache commits as
+# docs/tropomi-check.md) and `scores.json`. One job: ~4 GB of maps are read over HTTP.
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache whose backend runs the check"
+        default: main
+      year:
+        description: "The year scored"
+        default: "2025"
+
+concurrency:
+  group: tropomi-check
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # The 1 km maps are in the private dataset (the client reads the token from here).
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}
+
+jobs:
+  check:
+    name: Score ${{ inputs.year }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Take TROPOMI's months, the countries and the fixed layers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          YEAR: ${{ inputs.year }}
+        run: |
+          gh release download tropomi-v1 --repo "$GITHUB_REPOSITORY" --dir inputs/tropomi \
+            --pattern "tropomi-no2-$YEAR-*.npz"
+          gh release download emissions-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
+            --pattern countries.npz
+          gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
+            --pattern static-europe-1km.npz
+          ls inputs/tropomi | wc -l
+      - name: Score
+        env:
+          YEAR: ${{ inputs.year }}
+        run: |
+          set -o pipefail
+          mkdir -p out
+          /tmp/panache/bin/panache-tropomi-check run --tropomi inputs/tropomi \
+            --countries inputs/countries.npz --static inputs/static-europe-1km.npz \
+            --year "$YEAR" --scores out/scores.json --out out/report.md 2>&1 \
+            | grep -v "HTTP Request"
+          cat out/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tropomi-check
+          path: out/
+          retention-days: 30
