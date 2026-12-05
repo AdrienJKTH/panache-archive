@@ -73,6 +73,18 @@ jobs:
           uv venv /tmp/panache --python 3.12
           uv pip install --python /tmp/panache/bin/python ./panache/backend
           uv sync --locked
+      - name: Reach the archive
+        continue-on-error: true
+        run: |
+          getent ahosts archive.sensor.community | head -4
+          for family in -4 -6; do
+            echo "== curl $family"
+            curl "$family" -sS -m 40 -o /dev/null -I https://archive.sensor.community/csv_per_month/ \
+              -w "%{http_code} %{remote_ip} %{time_connect}s\n" || true
+            curl "$family" -sS -m 60 -r 0-99999 -o /dev/null \
+              https://archive.sensor.community/csv_per_month/2025-04/2025-04_dht22.zip \
+              -w "range: %{http_code} %{size_download}\n" || true
+          done
       - name: Take the countries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,7 +94,9 @@ jobs:
           MONTH: ${{ matrix.month }}
         run: |
           mkdir -p out
-          /tmp/panache/bin/panache-sensor-validation build --month "$MONTH"             --countries inputs/countries.npz --out "out/sensor-days-$MONTH.parquet"             > build.log 2>&1 || { tail -n 20 build.log; exit 1; }
+          /tmp/panache/bin/panache-sensor-validation build --month "$MONTH" \
+            --countries inputs/countries.npz --out "out/sensor-days-$MONTH.parquet" \
+            > build.log 2>&1 || { tail -n 20 build.log; exit 1; }
           # Counts only (the lines of Stats), no score.
           grep "Stats(" build.log | tail -n 1 >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the month, privately
@@ -115,8 +129,9 @@ jobs:
       - name: Take the sensor-days
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: uv run panache-archive private download --folder "$RELEASE" \
-          --pattern 'sensor-days-*.parquet' --dir days
+        run: |
+          uv run panache-archive private download --folder "$RELEASE" \
+            --pattern 'sensor-days-*.parquet' --dir days
       - name: Score
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
