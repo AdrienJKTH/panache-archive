@@ -73,23 +73,14 @@ jobs:
           uv venv /tmp/panache --python 3.12
           uv pip install --python /tmp/panache/bin/python ./panache/backend
           uv sync --locked
-      - name: Reach the archive
-        continue-on-error: true
+      - name: Check that the archive answers
+        # archive.sensor.community refused every GitHub runner tried on 2026-12-05 (connection
+        # refused over IPv4 and IPv6, HTTP and HTTPS, from the first byte: runs 47511866157 and
+        # 47513026871), while the other sensor.community hosts and Zenodo answered. Say so at once,
+        # rather than after the stream's eight attempts.
         run: |
-          for url in https://data.sensor.community/ https://api.sensor.community/ \
-            https://sensor.community/en/ http://archive.sensor.community/ \
-            https://archive.sensor.community:8443/ https://zenodo.org/ https://huggingface.co/; do
-            curl -4 -sS -m 25 -o /dev/null -I "$url" -w "$url %{http_code} %{remote_ip}\n" \
-              || echo "$url failed"
-          done
-          for family in -4 -6; do
-            echo "== curl $family"
-            curl "$family" -sS -m 40 -o /dev/null -I https://archive.sensor.community/csv_per_month/ \
-              -w "%{http_code} %{remote_ip} %{time_connect}s\n" || true
-            curl "$family" -sS -m 60 -r 0-99999 -o /dev/null \
-              https://archive.sensor.community/csv_per_month/2025-04/2025-04_dht22.zip \
-              -w "range: %{http_code} %{size_download}\n" || true
-          done
+          curl -4 -sS -m 30 -o /dev/null -I https://archive.sensor.community/csv_per_month/ \
+            || { echo '::error::archive.sensor.community does not answer this runner'; exit 1; }
       - name: Take the countries
         env:
           GH_TOKEN: ${{ github.token }}
