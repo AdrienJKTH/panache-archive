@@ -73,6 +73,14 @@ jobs:
           uv venv /tmp/panache --python 3.12
           uv pip install --python /tmp/panache/bin/python ./panache/backend
           uv sync --locked
+      - name: Check that the archive answers
+        # archive.sensor.community refused every GitHub runner tried on 2026-12-05 (connection
+        # refused over IPv4 and IPv6, HTTP and HTTPS, from the first byte: runs 47511866157 and
+        # 47513026871), while the other sensor.community hosts and Zenodo answered. Say so at once,
+        # rather than after the stream's eight attempts.
+        run: |
+          curl -4 -sS -m 30 -o /dev/null -I https://archive.sensor.community/csv_per_month/ \
+            || { echo '::error::archive.sensor.community does not answer this runner'; exit 1; }
       - name: Take the countries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,7 +90,9 @@ jobs:
           MONTH: ${{ matrix.month }}
         run: |
           mkdir -p out
-          /tmp/panache/bin/panache-sensor-validation build --month "$MONTH"             --countries inputs/countries.npz --out "out/sensor-days-$MONTH.parquet"             > build.log 2>&1 || { tail -n 20 build.log; exit 1; }
+          /tmp/panache/bin/panache-sensor-validation build --month "$MONTH" \
+            --countries inputs/countries.npz --out "out/sensor-days-$MONTH.parquet" \
+            > build.log 2>&1 || { tail -n 20 build.log; exit 1; }
           # Counts only (the lines of Stats), no score.
           grep "Stats(" build.log | tail -n 1 >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the month, privately
@@ -115,8 +125,9 @@ jobs:
       - name: Take the sensor-days
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: uv run panache-archive private download --folder "$RELEASE" \
-          --pattern 'sensor-days-*.parquet' --dir days
+        run: |
+          uv run panache-archive private download --folder "$RELEASE" \
+            --pattern 'sensor-days-*.parquet' --dir days
       - name: Score
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
