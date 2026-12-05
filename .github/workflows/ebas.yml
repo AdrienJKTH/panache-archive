@@ -35,7 +35,7 @@ env:
   PUBLISH: ${{ github.event_name == 'workflow_dispatch' }}
   # The map of causes it reads is in the private dataset (the client reads the token from here).
   HF_TOKEN: ${{ secrets.HF_TOKEN }}
-  PANACHE: ${{ inputs.panache || vars.PANACHE_REF || 'main' }}
+  PANACHE: ${{ inputs.panache || (github.event_name == 'pull_request' && 'claude/val-d1-ebas-155057') || 'main' }}
 
 jobs:
   collect:
