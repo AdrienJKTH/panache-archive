@@ -40,6 +40,7 @@ PRIVATE_RELEASES: Final = frozenset(
         "maps-analysed-v1",
         "seasons-europe-v1",
         "innovations-live-v1",
+        "sensor-validation-v1",
     }
 )
 """Releases that are private whole: what Panache computes (the models, the experiments, the maps),

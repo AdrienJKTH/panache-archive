@@ -1,0 +1,133 @@
+name: Sensor validation
+
+# Panache's D143, check D5: the 1 km PM2.5 and PM10 maps against Sensor.Community's low-cost
+# sensors, which no EEA station nor CAMS's assimilation has seen. A job a month streams that
+# month's zips of archive.sensor.community (`csv_per_month`: ~1-3 GB of SDS011 lines, a GB of
+# humidity lines) through Panache's backend (`panache-sensor-validation build`, checked out at the
+# commit asked with the deploy key PANACHE_DEPLOY_KEY): the sensors of the 18 countries, each hour
+# corrected for the humidity of its own location (Crilley et al. 2018's kappa-Koehler factor), the
+# days of at least 18 valid hours kept. Nothing is stored on a disk but the few MB of the month's
+# sensor-days. Then one job drops the sensors within 1 km of an EEA station, reads the 1 km maps
+# (the private `downscaled-europe-v1` and `downscaled-live-v1`) and CAMS's archive at the rest, and
+# scores them (`panache-sensor-validation score`).
+#
+# Licence, read at the source on 2026-12-04: Sensor.Community's footer links the Database Contents
+# License 1.0, which grants commercial use and requires the ODbL 1.0 (attribution; share-alike on
+# a derived database made public). The sensor-days are a derived database and the scores are
+# Panache's (D114): both go to the private dataset's folder `sensor-validation-v1`, never to a
+# release, an artifact, the log or the step summary, which only count the rows.
+#
+# The months default to one a season of 2025 (a year is ~40 GB of the host's bandwidth for what
+# four seasons already say) and two of 2026, which the present's corrected maps (D140) cover.
+# Panache's report is written from `scores.json` (`panache-sensor-validation report`).
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache to run"
+        default: main
+      months:
+        description: "The months of the archive to read, a JSON list"
+        default: '["2025-01", "2025-04", "2025-07", "2025-10", "2026-03", "2026-09"]'
+      score:
+        description: "Score the sensor-days held so far, once the months are built"
+        type: boolean
+        default: true
+
+concurrency:
+  group: sensor-validation
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: sensor-validation-v1  # a folder of the private dataset
+
+jobs:
+  build:
+    name: Month ${{ matrix.month }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 2  # one connection each to a volunteers' server
+      matrix:
+        month: ${{ fromJSON(inputs.months) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend and the archive's tools
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          uv sync --locked
+      - name: Take the countries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download emissions-v1 --repo "$GITHUB_REPOSITORY" --dir inputs --pattern countries.npz
+      - name: Stream the month
+        env:
+          MONTH: ${{ matrix.month }}
+        run: |
+          mkdir -p out
+          /tmp/panache/bin/panache-sensor-validation build --month "$MONTH"             --countries inputs/countries.npz --out "out/sensor-days-$MONTH.parquet"             > build.log 2>&1 || { tail -n 20 build.log; exit 1; }
+          # Counts only (the lines of Stats), no score.
+          grep "Stats(" build.log | tail -n 1 >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the month, privately
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$RELEASE" out/*.parquet
+
+  score:
+    name: Score
+    needs: build
+    if: ${{ !cancelled() && inputs.score }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend and the archive's tools
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          uv sync --locked
+      - name: Take the sensor-days
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private download --folder "$RELEASE" \
+          --pattern 'sensor-days-*.parquet' --dir days
+      - name: Score
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p out
+          /tmp/panache/bin/panache-sensor-validation score --days days --out out/scores.json \
+            2>&1 | grep -v "HTTP Request" | tail -n 20
+          # Counts only: the scores stay in the private dataset.
+          jq -r '"\(.context.rows_scored) sensor-days scored, \(.context.sensors_near_station) of \(.context.sensors_before) sensors dropped near a station"' \
+            out/scores.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish the scores, privately
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$RELEASE" out/scores.json
