@@ -1,5 +1,6 @@
 """Command line: `panache-archive plan`, `build`, `check`, `supervise`, `era5-plan`,
-`era5-build`, `merra2-plan`, `merra2-build`, `mirror`, `stations`, `live-stations`,
+`era5-build`, `cams-stream-plan`, `cams-stream-build`, `cams-stream-check`,
+`merra2-plan`, `merra2-build`, `mirror`, `stations`, `live-stations`,
 `live-compare`, `targets`, `static`, `private`,
 `fine`, `fine-plan`, `space`, `winds-plan`, `winds-build`, `surface-plan`, `surface-build`,
 `surface-pilot`, `emissions-plan`, `emissions-build`, `emissions-pilot`, `edgar-build` and
@@ -22,6 +23,7 @@ from huggingface_hub import HfApi
 
 from panache_archive import (
     ads,
+    cams_stream,
     check,
     countries,
     edgar,
@@ -183,6 +185,71 @@ def _era5_build(args: argparse.Namespace) -> int:
 async def _era5_build_with_bucket(job: era5.Era5Job, out: Path) -> Path:
     async with era5.HttpBucket() as bucket:
         return await era5.build(job, out, bucket)
+
+
+def _cams_stream_plan(args: argparse.Namespace) -> int:
+    built = set(Path(args.built).read_text(encoding="utf-8").split()) if args.built else set()
+    variables = plan.parse_variables(args.variables)
+    last_days = asyncio.run(_cams_stream_last_days(variables))
+    jobs, superseded = cams_stream.plan(last_days, built)
+    print(
+        json.dumps(
+            [
+                {
+                    "asset": j.asset_name,
+                    "variable": j.variable.value,
+                    "year": j.year,
+                    "last_day": j.last_day.isoformat(),
+                }
+                for j in jobs
+            ]
+        )
+    )
+    if args.superseded:
+        Path(args.superseded).write_text("\n".join(superseded), encoding="utf-8")
+    return 0
+
+
+async def _cams_stream_last_days(variables: list[Variable]) -> dict[Variable, date | None]:
+    async with cams_stream.open_bucket() as bucket:
+        today = datetime.now(UTC).date()
+        found = await asyncio.gather(
+            *(cams_stream.last_whole_day(bucket, v, today) for v in variables)
+        )
+    return dict(zip(variables, found, strict=True))
+
+
+def _cams_stream_build(args: argparse.Namespace) -> int:
+    job = cams_stream.StreamJob(
+        Variable(args.variable), args.year, date.fromisoformat(args.last_day)
+    )
+    path = asyncio.run(_cams_stream_build_with_bucket(job, Path(args.out)))
+    print(path)
+    return 0
+
+
+async def _cams_stream_build_with_bucket(job: cams_stream.StreamJob, out: Path) -> Path:
+    async with cams_stream.open_bucket() as bucket:
+        return await cams_stream.build(job, out, bucket)
+
+
+def _cams_stream_check(args: argparse.Namespace) -> int:
+    agree = True
+    for asset in args.assets:
+        path = Path(asset)
+
+        async def run(path: Path = path) -> list[cams_stream.Agreement]:
+            async with cams_stream.open_bucket() as bucket:
+                return await cams_stream.check(path, bucket)
+
+        agreements = asyncio.run(run())
+        report = cams_stream.render(path.name, agreements)
+        agree = agree and all(a.agrees for a in agreements)
+        print(report)
+        if args.summary:
+            with Path(args.summary).open("a", encoding="utf-8") as summary:
+                summary.write(report + "\n")
+    return 0 if agree else 1
 
 
 def _merra2_plan(args: argparse.Namespace) -> int:
@@ -593,6 +660,30 @@ def _parser() -> argparse.ArgumentParser:
     era5_building.add_argument("--domain", default=Domain.FRANCE.value, choices=domains)
     era5_building.add_argument("--out", default="dist", help="where the asset is written")
     era5_building.set_defaults(run=_era5_build)
+
+    stream_planning = commands.add_parser(
+        "cams-stream-plan", help="print the CAMS stream's assets still missing (D142)"
+    )
+    stream_planning.add_argument("--variables", default="all", help="`all`, or names: pm10,ozone")
+    stream_planning.add_argument("--built", help="a file listing the assets already built")
+    stream_planning.add_argument("--superseded", help="where to list the assets to delete")
+    stream_planning.set_defaults(run=_cams_stream_plan)
+
+    stream_building = commands.add_parser(
+        "cams-stream-build", help="build one pollutant's year under way from the stream"
+    )
+    stream_building.add_argument("--variable", required=True)
+    stream_building.add_argument("--year", required=True, type=int)
+    stream_building.add_argument("--last-day", required=True, help="the last whole day, ISO")
+    stream_building.add_argument("--out", default="dist", help="where the asset is written")
+    stream_building.set_defaults(run=_cams_stream_build)
+
+    stream_checking = commands.add_parser(
+        "cams-stream-check", help="check stream assets against the bucket's hours at 5 places"
+    )
+    stream_checking.add_argument("assets", nargs="+")
+    stream_checking.add_argument("--summary", help="a file to append the report to")
+    stream_checking.set_defaults(run=_cams_stream_check)
 
     merra2_planning = commands.add_parser(
         "merra2-plan", help="print the MERRA-2 assets still missing"
