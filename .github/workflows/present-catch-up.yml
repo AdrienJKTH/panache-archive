@@ -10,6 +10,11 @@ name: Catch-up of the present's 1 km
 # A pollutant with a stations' ledger in innovations-live-v1 is drawn and corrected by each day's
 # stations (Panache's D140) into a `corrected` month, even where the stream's month is there:
 # the daily step then deletes the stream's files whose days are all corrected.
+#
+# With `redraw`, the months are drawn again even where they are there: a month's file keeps its
+# name and replaces the one there, as after a stations' ledger gained days it lacked when the
+# month was drawn (16-18 November 2026, Panache's journal of 2026-12-06). A shorter span would
+# not do: the daily step deletes a file whose days lie within a month's file.
 
 on:
   workflow_dispatch:
@@ -26,6 +31,10 @@ on:
       pollutants:
         description: "The pollutants, a JSON list"
         default: '["pm2_5", "pm10", "nitrogen_dioxide", "ozone"]'
+      redraw:
+        description: "Draw the months again even where they are there"
+        type: boolean
+        default: false
 
 concurrency:
   group: present-catch-up
@@ -54,6 +63,7 @@ jobs:
           FIRST: ${{ inputs.first }}
           LAST: ${{ inputs.last }}
           POLLUTANTS: ${{ inputs.pollutants }}
+          REDRAW: ${{ inputs.redraw }}
         run: |
           last=${LAST:-$(date -u -d yesterday +%F)}
           built=$(uv run panache-archive private list --folder "$FOLDER")
@@ -71,7 +81,7 @@ jobs:
                 held=$(grep -cx "downscaled-$pollutant-present-$first-to-$end.days" <<< "$built" \
                   || true)
               fi
-              if [[ "$held" == "0" ]]; then
+              if [[ "$held" == "0" || "$REDRAW" == true ]]; then
                 months=$(jq -c --arg p "$pollutant" --arg f "$first" --arg l "$end" \
                   '. + [{pollutant: $p, first: $f, last: $l}]' <<< "$months")
               fi

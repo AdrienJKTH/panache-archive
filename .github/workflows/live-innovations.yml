@@ -18,6 +18,10 @@ name: Live innovations
 # them all. Otherwise it grows from the release's live days of `first_day` to `last_day`
 # (default: the three days before today, the days `Live stations` rebuilds each morning), a
 # later build of a day replacing the earlier one. `pollutants` limits a run to some of them.
+# When the ledger ends before `first_day`, the run starts from the day after its last one (within
+# CATCH_UP_DAYS): a failed run's days are taken up by the next one, never skipped. The ledgers
+# of PM2.5, PM10 and ozone lacked 16 to 18 November 2026 for good, the days between their seed
+# and the first daily run (Panache's journal of 2026-12-06).
 #
 # Dispatched by `Live stations` once it has published, over the days it built, so that the days
 # an outage held back are caught up (Adrien's go, 2026-11-22 and 2026-11-26); by hand for a seed
@@ -54,6 +58,7 @@ permissions:
 env:
   RELEASE: innovations-live-v1
   STATIONS: stations-live-v1
+  CATCH_UP_DAYS: 30 # as Live stations' own
   GH_TOKEN: ${{ github.token }}
   HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
@@ -128,6 +133,19 @@ jobs:
             uv run panache-archive private download --folder "$RELEASE" --pattern "innovations-$POLLUTANT.parquet" \
               --dir ledger
             day="$FIRST"
+            # From the day after the ledger's last one when that is earlier: the days of a run
+            # that failed, which the next `Live stations` does not build again.
+            held=$(uv run python -c "
+          import json, sys, pyarrow.parquet as pq
+          print(json.loads(pq.read_schema(sys.argv[1]).metadata[b'panache_archive'])['last_day'])
+          " "ledger/innovations-$POLLUTANT.parquet")
+            next=$(date -u -d "$held + 1 day" +%F)
+            floor=$(date -u -d "$CATCH_UP_DAYS days ago" +%F)
+            if [[ "$next" < "$floor" ]]; then next=$floor; fi
+            if [[ "$next" < "$day" ]]; then
+              echo "The ledger of $POLLUTANT ends on $held: from $next" >> "$GITHUB_STEP_SUMMARY"
+              day=$next
+            fi
             while [[ ! "$day" > "$LAST" ]]; do
               gh release download "$STATIONS" --dir stations \
                 --pattern "stations-live-$POLLUTANT-$day.parquet" 2> /dev/null \
