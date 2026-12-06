@@ -1,4 +1,5 @@
 import json
+import shutil
 import time
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -189,11 +190,15 @@ def test_a_month_is_binned_from_its_orbits_and_the_files_are_deleted(tmp_path: P
     def fetch(url: str) -> bytes:
         return listing(*names.get(int(url.split("/")[-2]), []))
 
-    values = {"39701": 2e-4, "39702": 4e-4, "39703": 8e-4}
+    # netCDF-C is not thread-safe and `build` downloads from its threads: the files are written
+    # here, in the test's thread, and the faked download copies bytes, as the real one does.
+    served = tmp_path / "served"
+    served.mkdir()
+    for number, value in {"39701": 2e-4, "39702": 4e-4, "39703": 8e-4}.items():
+        write_orbit(served / number, [45.76], [4.86], [value], [0.9])
 
     def fetch_file(url: str, destination: Path) -> None:
-        number = url.split("_")[-4]
-        write_orbit(destination, [45.76], [4.86], [values[number]], [0.9])
+        shutil.copyfile(served / url.split("_")[-4], destination)
 
     out = tmp_path / "out"
     work = tmp_path / "work"
