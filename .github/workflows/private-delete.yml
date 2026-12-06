@@ -1,0 +1,59 @@
+name: Delete from the private dataset
+
+# Takes a folder (a release's name) or some of its files out of the private dataset, by hand
+# (`panache-archive private delete`): the owner's choice when the 100 GB quota is short (the
+# daily builds stop near it and never choose what goes, present-daily.yml). Irreversible: the
+# folder's name is typed twice. The quota counts every revision, so the space comes back only
+# once the history is squashed (`Squash the private dataset`, on Mondays or by hand, while no
+# other workflow commits).
+
+on:
+  workflow_dispatch:
+    inputs:
+      folder:
+        description: "The folder, a release's name (e.g. downscaled-v1)"
+        required: true
+      confirm:
+        description: "The folder's name again"
+        required: true
+      names:
+        description: "Files of the folder to delete, separated by spaces; empty for the whole folder"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  delete:
+    name: Delete
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check the folder was typed twice
+        env:
+          FOLDER: ${{ inputs.folder }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [[ -z "$FOLDER" || "$FOLDER" != "$CONFIRM" ]]; then
+            echo "::error::the folder and its confirmation differ"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Delete
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          FOLDER: ${{ inputs.folder }}
+          NAMES: ${{ inputs.names }}
+        run: |
+          read -ra names <<< "$NAMES"
+          before=$(uv run panache-archive private list --folder "$FOLDER" | wc -l)
+          uv run panache-archive private delete --folder "$FOLDER" "${names[@]}"
+          after=$(uv run panache-archive private list --folder "$FOLDER" | wc -l)
+          {
+            echo "$FOLDER: $before files before, $after after."
+            echo "The quota comes back once the history is squashed."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
