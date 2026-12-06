@@ -6,6 +6,14 @@ name: Downscaling experiment, Europe
 # CAMS and ERA5 from cams-europe-v1 and era5-europe-v1 one year at a time, in memory (~4 GB), so it
 # needs no room on disk. Each pollutant runs in its own job, under GitHub's 6 hours; the tables go
 # to the run's summary, the full results to the job's artifact.
+#
+# Panache's D152: `domain` joins the countries of downscaling-domain-v1 and reads its fixed layers
+# over the whole domain; `countries` keeps some, `cell` says how the fixed layers' CAMS cell means
+# are read, `schemes` which ways stations are held out, and `pictures` maps the Po valley on those
+# days with the model trained on every row (in the artifact).
+
+run-name: >-
+  Downscaling experiment, Europe${{ inputs.domain && ', domain' || '' }}${{ inputs.countries != '' && format(', {0}', inputs.countries) || '' }}, ${{ inputs.cell }}
 
 on:
   workflow_dispatch:
@@ -16,6 +24,24 @@ on:
       pollutants:
         description: "The pollutants to measure, a JSON list"
         default: '["pm2_5", "nitrogen_dioxide", "pm10", "ozone"]'
+      domain:
+        description: "Join downscaling-domain-v1's countries and read its fixed layers"
+        type: boolean
+        default: false
+      countries:
+        description: "Only these countries' stations, the EEA's codes joined by commas (all if empty)"
+        default: ""
+      cell:
+        description: "The fixed layers' CAMS cell means: the block's, or between blocks"
+        type: choice
+        options: [block, bilinear]
+        default: block
+      schemes:
+        description: "The ways stations are held out, a JSON list"
+        default: '["out of area", "out of country"]'
+      pictures:
+        description: "Days mapped over the Po valley, ISO dates joined by spaces (none if empty)"
+        default: ""
 
 permissions:
   contents: read
@@ -49,17 +75,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           POLLUTANT: ${{ matrix.pollutant }}
-        run: >
-          gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs
-          --pattern "stations-*-$POLLUTANT.parquet" --pattern "static-europe-1km.npz"
+          DOMAIN: ${{ inputs.domain }}
+        run: |
+          if [ "$DOMAIN" = true ]; then
+            gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
+              --pattern "stations-*-$POLLUTANT.parquet"
+            gh release download downscaling-domain-v1 --repo "$GITHUB_REPOSITORY" --dir domain \
+              --pattern "stations-*-$POLLUTANT.parquet" --pattern "static-domain-1km.npz"
+          else
+            gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
+              --pattern "stations-*-$POLLUTANT.parquet" --pattern "static-europe-1km.npz"
+          fi
       - name: Experiment
         env:
           POLLUTANT: ${{ matrix.pollutant }}
+          DOMAIN: ${{ inputs.domain }}
+          COUNTRIES: ${{ inputs.countries }}
+          CELL: ${{ inputs.cell }}
+          SCHEMES: ${{ inputs.schemes }}
+          PICTURES: ${{ inputs.pictures }}
+        shell: bash
         run: |
           mkdir -p out
           [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+          options=(--cell "$CELL")
+          mapfile -t schemes < <(jq -r '.[]' <<< "$SCHEMES")
+          options+=(--schemes "${schemes[@]}")
+          if [ "$DOMAIN" = true ]; then options+=(--domain domain); fi
+          if [ -n "$COUNTRIES" ]; then options+=(--countries "$COUNTRIES"); fi
+          if [ -n "$PICTURES" ]; then
+            read -r -a days <<< "$PICTURES"
+            options+=(--pictures "${days[@]}")
+          fi
           /usr/bin/time -v -o out/time.txt \
-            /tmp/panache/bin/panache-downscaling-experiment --europe inputs \
+            /tmp/panache/bin/panache-downscaling-experiment --europe inputs "${options[@]}" \
             --pollutants "$POLLUTANT" --out "out/experiment-$POLLUTANT.json" \
             | tee "out/experiment-$POLLUTANT.md"
           {
