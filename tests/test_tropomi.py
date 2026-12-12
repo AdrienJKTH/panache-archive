@@ -33,10 +33,12 @@ def write_orbit(
     column: list[float],
     quality: list[float],
     *,
-    units: str = "mol m-2",
+    units: str | None = "mol m-2",
     scale_quality: bool = True,
+    variable_name: str = "nitrogendioxide_tropospheric_column",
 ) -> None:
-    """A level-2 file's group `PRODUCT` with one scanline of pixels."""
+    """A level-2 file's group `PRODUCT` with one scanline of pixels; `units` `None` declares
+    none."""
     count = len(lat)
     with netCDF4.Dataset(path, "w") as dataset:
         product = dataset.createGroup("PRODUCT")
@@ -47,12 +49,13 @@ def write_orbit(
             variable = product.createVariable(name, "f4", ("time", "scanline", "ground_pixel"))
             variable[0, 0, :] = values
         variable = product.createVariable(
-            "nitrogendioxide_tropospheric_column",
+            variable_name,
             "f4",
             ("time", "scanline", "ground_pixel"),
             fill_value=9.96921e36,
         )
-        variable.units = units
+        if units is not None:
+            variable.units = units
         variable[0, 0, :] = np.ma.masked_invalid(column)
         if scale_quality:
             qa = product.createVariable("qa_value", "u1", ("time", "scanline", "ground_pixel"))
@@ -115,7 +118,7 @@ def test_the_pixels_are_filtered_by_quality_and_domain(tmp_path: Path) -> None:
 
     # Kept: the first (QA 0.9) and the last (QA 0.76, a negative column stays); not the cloudy
     # one, the missing one, nor those outside the domain.
-    np.testing.assert_allclose(pixels.column, [1e-4 * 60221.4076, -1e-5 * 60221.4076], rtol=1e-6)
+    np.testing.assert_allclose(pixels.value, [1e-4 * 60221.4076, -1e-5 * 60221.4076], rtol=1e-6)
     np.testing.assert_allclose(pixels.lat, [45.76, 45.76], rtol=1e-6)
 
 
@@ -123,7 +126,7 @@ def test_unscaled_quality_bytes_are_read_as_hundredths(tmp_path: Path) -> None:
     path = tmp_path / "orbit.nc"
     write_orbit(path, [45.76, 45.76], [4.86, 4.86], [1e-4, 1e-4], [0.9, 0.5], scale_quality=False)
 
-    assert tropomi.read_pixels(path).column.size == 1
+    assert tropomi.read_pixels(path).value.size == 1
 
 
 def test_another_unit_is_refused(tmp_path: Path) -> None:
@@ -138,7 +141,7 @@ def test_pixels_are_summed_on_the_cell_holding_their_centre() -> None:
     pixels = tropomi.Pixels(
         lat=np.array([45.76, 45.79, 45.81, 30.0, 71.99]),
         lon=np.array([4.86, 4.80, 4.86, -25.0, 44.99]),
-        column=np.array([4.0, 8.0, 10.0, 1.0, 2.0]),
+        value=np.array([4.0, 8.0, 10.0, 1.0, 2.0]),
     )
 
     binned = tropomi.bin_pixels(pixels)
@@ -342,3 +345,136 @@ def test_orbits_are_opened_one_at_a_time(tmp_path: Path) -> None:
 
     assert len(overlaps) == 8
     assert max(overlaps) == 1
+
+
+def test_each_product_lists_its_own_files_in_its_own_folder() -> None:
+    co = "S5P_OFFL_L2__CO_____20250601T112941_20250601T131111_39556_03_020600_20250602T172338.nc"
+    aai = "S5P_OFFL_L2__AER_AI_20250601T112941_20250601T131111_39556_03_020600_20250602T172338.nc"
+    no2 = orbit_name("20250601T112941", "20250601T131111", 39556)
+    asked: list[str] = []
+
+    def fetch(url: str) -> bytes:
+        asked.append(url)
+        return listing(co, aai, no2)
+
+    assert [
+        o.key.rpartition("/")[2] for o in tropomi.orbits_of(date(2025, 6, 1), fetch, tropomi.CO)
+    ] == [co]
+    assert [
+        o.key.rpartition("/")[2] for o in tropomi.orbits_of(date(2025, 6, 1), fetch, tropomi.AAI)
+    ] == [aai]
+    assert asked == [
+        "https://meeo-s5p.s3.amazonaws.com/?list-type=2&prefix=OFFL/L2__CO____/2025/06/01/",
+        "https://meeo-s5p.s3.amazonaws.com/?list-type=2&prefix=OFFL/L2__AER_AI/2025/06/01/",
+    ]
+
+
+def test_carbon_monoxide_keeps_its_own_quality_and_unit(tmp_path: Path) -> None:
+    path = tmp_path / "co.nc"
+    write_orbit(
+        path,
+        [45.76, 45.76, 45.76],
+        [4.86, 4.86, 4.86],
+        [0.03, 0.04, 0.05],
+        [1.0, 0.7, 0.4],
+        variable_name="carbonmonoxide_total_column",
+    )
+
+    pixels = tropomi.read_pixels(path, tropomi.CO)
+
+    # Kept: QA 1.0 and 0.7 (above 0.5); in 10^18 molecules cm^-2.
+    np.testing.assert_allclose(pixels.value, [0.03 * 60.2214076, 0.04 * 60.2214076], rtol=1e-6)
+
+
+def test_the_aerosol_index_has_no_unit_and_a_stricter_quality(tmp_path: Path) -> None:
+    path = tmp_path / "aai.nc"
+    write_orbit(
+        path,
+        [45.76, 45.76, 45.76],
+        [4.86, 4.86, 4.86],
+        [2.5, -0.4, 3.0],
+        [0.9, 0.85, 0.79],
+        units="1",
+        variable_name="aerosol_index_354_388",
+    )
+    undeclared = tmp_path / "undeclared.nc"
+    write_orbit(
+        undeclared, [45.76], [4.86], [1.0], [0.9], units=None, variable_name="aerosol_index_354_388"
+    )
+
+    np.testing.assert_allclose(tropomi.read_pixels(path, tropomi.AAI).value, [2.5, -0.4], rtol=1e-6)
+    assert tropomi.read_pixels(undeclared, tropomi.AAI).value.size == 1
+
+
+def test_a_products_months_are_planned_and_named_after_it() -> None:
+    jobs = tropomi.plan([2022], {"tropomi-co-2022-06.npz"}, date(2026, 1, 1), tropomi.CO, [6, 7])
+
+    assert [job.asset_name for job in jobs] == ["tropomi-co-2022-07.npz"]
+    assert tropomi.TropomiJob(2022, 7, tropomi.AAI).asset_name == "tropomi-aai-2022-07.npz"
+
+
+def test_a_products_month_is_built_with_its_own_unit(tmp_path: Path) -> None:
+    name = "S5P_OFFL_L2__CO_____20250201T104340_20250201T122511_39701_03_020600_20250202T000000.nc"
+    served = tmp_path / "served.nc"
+    write_orbit(served, [45.76], [4.86], [0.03], [1.0], variable_name="carbonmonoxide_total_column")
+
+    def fetch(url: str) -> bytes:
+        body = f"<Contents><Key>OFFL/L2__CO____/2025/02/01/{name}</Key><Size>1</Size></Contents>"
+        found = body if url.endswith("/01/") else ""
+        return (
+            '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+            f"{found}</ListBucketResult>"
+        ).encode()
+
+    def fetch_file(_url: str, destination: Path) -> None:
+        shutil.copyfile(served, destination)
+
+    path = tropomi.build(
+        tropomi.TropomiJob(2025, 2, tropomi.CO),
+        tmp_path / "out",
+        tmp_path / "work",
+        fetch=fetch,
+        fetch_file=fetch_file,
+    )
+
+    assert path.name == "tropomi-co-2025-02.npz"
+    with np.load(path) as asset:
+        mean = asset["mean"]
+        about = json.loads(str(asset["about"]))
+    assert mean[0, 157, 298] == pytest.approx(0.03 * 60.2214076, rel=1e-5)
+    assert about["unit"] == "1e18 molecules cm-2"
+    assert about["qa_value_above"] == 0.5
+    assert "total CO column" in about["attribution"]
+
+
+def test_the_commands_take_a_product_and_months(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(tropomi, "SETTLED_DAYS", 0)
+
+    assert cli.main(["tropomi-plan", "--product", "aai", "--years", "2022", "--months", "6-8"]) == 0
+
+    jobs = json.loads(capsys.readouterr().out)
+    assert [job["asset"] for job in jobs] == [f"tropomi-aai-2022-0{m}.npz" for m in (6, 7, 8)]
+    built: list[tropomi.TropomiJob] = []
+
+    def build(job: tropomi.TropomiJob, out: Path, _workdir: Path) -> Path:
+        built.append(job)
+        return out / job.asset_name
+
+    monkeypatch.setattr(tropomi, "build", build)
+    cli.main(
+        [
+            "tropomi-build",
+            "--product",
+            "co",
+            "--year",
+            "2022",
+            "--month",
+            "7",
+            "--out",
+            str(tmp_path),
+        ]
+    )
+
+    assert built == [tropomi.TropomiJob(2022, 7, tropomi.CO)]

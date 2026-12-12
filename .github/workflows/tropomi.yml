@@ -1,21 +1,31 @@
-name: TROPOMI NO2
+name: TROPOMI
 
-# Bins Sentinel-5P's tropospheric NO2 columns on CAMS's 0.1° cells, a month a job (Panache's D143,
-# check D6). The orbits' files (~620 MB, ~6 a day over Europe) are read from the open bucket
-# `meeo-s5p` on AWS (no account), kept only while they are binned, and their pixels with a QA
-# above 0.75 summed per day and cell: a month is ~110 GB read in an hour or two, so one job a
-# month, four at a time. The assets go to the public release tropomi-v1 (the Sentinel data legal
-# notice allows redistribution with the source named).
+# Bins a Sentinel-5P level-2 product on CAMS's 0.1° cells, a month a job: the tropospheric NO2
+# column (`no2`, Panache's D143, check D6), the total CO column (`co`) and the UV aerosol index
+# (`aai`), the last two the independent reference of the smoke calls (Panache's D161). The orbits'
+# files (~6 a day over Europe; ~620 MB for NO2) are read from the open bucket `meeo-s5p` on AWS (no
+# account), kept only while they are binned, and their pixels above the product's QA summed per
+# day and cell: an NO2 month is ~110 GB read in an hour or two, so one job a month, four at a time.
+# `months` builds a pilot month first. The assets go to the public release tropomi-v1 (the
+# Sentinel data legal notice allows redistribution with the source named).
 
 on:
   workflow_dispatch:
     inputs:
+      product:
+        description: "`no2`, `co` (the CO column) or `aai` (the UV aerosol index)"
+        type: choice
+        options: [no2, co, aai]
+        default: no2
       years:
         description: "`all` (2019 to now), a year, or a span such as 2019-2025"
         default: "2025"
+      months:
+        description: "`all`, a month such as 7, or a span such as 6-8"
+        default: all
 
 concurrency:
-  group: tropomi
+  group: tropomi-${{ inputs.product }}
   cancel-in-progress: false
 
 permissions:
@@ -39,13 +49,14 @@ jobs:
           enable-cache: true
       - name: Install
         run: uv sync --locked
-      - name: Make sure the release exists
+      - name: Make sure the release exists, with notes naming every product
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release view "$RELEASE" > /dev/null 2>&1
-          || gh release create "$RELEASE" --title "TROPOMI tropospheric NO2 on CAMS's 0.1° cells"
-          --notes-file docs/tropomi-release.md
+        run: |
+          title="TROPOMI's NO2, CO and UV aerosol index on CAMS's 0.1° cells"
+          gh release view "$RELEASE" > /dev/null 2>&1 \
+            || gh release create "$RELEASE" --title "$title" --notes-file docs/tropomi-release.md
+          gh release edit "$RELEASE" --title "$title" --notes-file docs/tropomi-release.md
       - name: List the assets already built
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,11 +64,15 @@ jobs:
       - name: Plan
         id: plan
         env:
+          PRODUCT: ${{ inputs.product }}
           YEARS: ${{ inputs.years }}
+          MONTHS: ${{ inputs.months }}
         run: |
-          matrix=$(uv run panache-archive tropomi-plan --years "$YEARS" --built built.txt)
+          matrix=$(uv run panache-archive tropomi-plan --product "$PRODUCT" --years "$YEARS" \
+            --months "$MONTHS" --built built.txt)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "$matrix" | jq -r '"\(length) months to build"' >> "$GITHUB_STEP_SUMMARY"
+          echo "$matrix" | jq -r --arg product "$PRODUCT" '"\(length) months of \($product) to build"' \
+            >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: ${{ matrix.asset }}
@@ -81,12 +96,14 @@ jobs:
         run: uv sync --locked
       - name: Build
         env:
+          PRODUCT: ${{ inputs.product }}
           YEAR: ${{ matrix.year }}
           MONTH: ${{ matrix.month }}
         run: |
-          uv run panache-archive tropomi-build --year "$YEAR" --month "$MONTH" --out dist
+          uv run panache-archive tropomi-build --product "$PRODUCT" --year "$YEAR" --month "$MONTH" \
+            --out dist
           ls -l dist >> "$GITHUB_STEP_SUMMARY"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE" dist/tropomi-no2-* --clobber
+        run: gh release upload "$RELEASE" dist/tropomi-* --clobber
