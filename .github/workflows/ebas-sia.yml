@@ -1,0 +1,130 @@
+name: EBAS ions, secondary inorganic aerosol
+
+# Step 4 of Panache's D156 (its D159): is the detective's secondary inorganic aerosol call met by
+# secondary inorganic aerosol where filters measure it? EBAS (NILU's database of the EMEP and
+# ACTRIS networks, CC BY 4.0) serves its validated filter ions over OpenDAP on THREDDS;
+# `panache-validate-ebas collect --group ions` reads the samples of particulate nitrate and
+# ammonium, sulphate (total and sea-salt corrected) and sodium at every station and keeps them as
+# one table (`ebas-ions.parquet`, its provenance `ebas-ions-files.json`), the release ebas-ions-v1,
+# credited as the licence asks (docs/ebas-ions-release.md). `panache-validate-sia` then pairs the
+# three ions of each filter with CAMS's secondary inorganic aerosol at the station's cell
+# (`cams-europe-v1`) and scores the map of causes' calls (`maps-europe-v1`, the private dataset).
+# Panache's own backend does the work, checked out at the commit asked with the deploy key
+# PANACHE_DEPLOY_KEY. Dispatched, it publishes the release; labelling a pull request
+# `pilot-ebas-sia` collects and scores without touching the release, the run's artifacts holding
+# the ions and the report.
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache whose backend runs the check"
+        default: main
+      limit:
+        description: "Read only this many candidate files (a trial); empty for all"
+        default: ""
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: ebas-sia-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: ebas-ions-v1
+  PUBLISH: ${{ github.event_name == 'workflow_dispatch' }}
+  # The map of causes it reads is in the private dataset (the client reads the token from here).
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  PANACHE: ${{ inputs.panache || 'main' }}
+
+jobs:
+  collect:
+    name: Collect EBAS's ions
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'pilot-ebas-sia'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ env.PANACHE }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Collect the ions
+        env:
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          # shellcheck disable=SC2086 # the option is empty or two words
+          /tmp/panache/bin/panache-validate-ebas collect --group ions --out dist \
+            ${LIMIT:+--limit $LIMIT}
+          ls -l dist | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publish
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$RELEASE" > /dev/null 2>&1 \
+            || gh release create "$RELEASE" \
+              --title "EBAS filter ions (nitrate, ammonium, sulphate, sodium)" \
+              --notes-file docs/ebas-ions-release.md
+          gh release upload "$RELEASE" dist/ebas-ions.parquet dist/ebas-ions-files.json --clobber
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ebas-ions
+          path: dist/
+          retention-days: 30
+
+  report:
+    name: Score against CAMS and the map of causes
+    needs: collect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ env.PANACHE }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Take the ions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ebas-ions
+          path: ions
+      - name: The report
+        run: |
+          mkdir -p out
+          reading=()
+          if [ -f panache/docs/sia-validation-reading.md ]; then
+            reading=(--reading panache/docs/sia-validation-reading.md)
+          fi
+          /tmp/panache/bin/panache-validate-sia --ions ions --out out/sia-validation.md \
+            "${reading[@]}"
+          head -c 6000 out/sia-validation.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sia-validation
+          path: out/
+          retention-days: 30
