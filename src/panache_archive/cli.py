@@ -278,13 +278,15 @@ def _tropomi_plan(args: argparse.Namespace) -> int:
     built = set(Path(args.built).read_text(encoding="utf-8").split()) if args.built else set()
     today = date.today()
     years = plan.parse_years(args.years) or range(tropomi.FIRST_YEAR, today.year + 1)
-    jobs = tropomi.plan(sorted(years), built, today)
+    months = range(1, 13) if args.months.strip() == "all" else plan.parse_span(args.months)
+    product = tropomi.PRODUCTS[args.product]
+    jobs = tropomi.plan(sorted(years), built, today, product, months)
     print(json.dumps([{"asset": j.asset_name, "year": j.year, "month": j.month} for j in jobs]))
     return 0
 
 
 def _tropomi_build(args: argparse.Namespace) -> int:
-    job = tropomi.TropomiJob(year=args.year, month=args.month)
+    job = tropomi.TropomiJob(args.year, args.month, tropomi.PRODUCTS[args.product])
     with tempfile.TemporaryDirectory() as workdir:
         print(tropomi.build(job, Path(args.out), Path(workdir)))
     return 0
@@ -719,15 +721,18 @@ def _parser() -> argparse.ArgumentParser:
     merra2_building.set_defaults(run=_merra2_build)
 
     tropomi_planning = commands.add_parser(
-        "tropomi-plan", help="print the TROPOMI NO2 months still missing"
+        "tropomi-plan", help="print a TROPOMI product's months still missing"
     )
+    tropomi_planning.add_argument("--product", choices=sorted(tropomi.PRODUCTS), default="no2")
     tropomi_planning.add_argument("--years", default="2025", help="`all`, a year, or a span")
+    tropomi_planning.add_argument("--months", default="all", help="`all`, a month, or a span")
     tropomi_planning.add_argument("--built", help="a file listing the assets already built")
     tropomi_planning.set_defaults(run=_tropomi_plan)
 
     tropomi_building = commands.add_parser(
-        "tropomi-build", help="bin one month of TROPOMI's NO2 columns from the open bucket"
+        "tropomi-build", help="bin one month of a TROPOMI product from the open bucket"
     )
+    tropomi_building.add_argument("--product", choices=sorted(tropomi.PRODUCTS), default="no2")
     tropomi_building.add_argument("--year", required=True, type=int)
     tropomi_building.add_argument("--month", required=True, type=int)
     tropomi_building.add_argument("--out", default="dist", help="where the asset is written")

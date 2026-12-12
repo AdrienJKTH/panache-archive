@@ -1,0 +1,87 @@
+name: Smoke check
+
+# Panache's D156, step 3 (D161): are the map of causes' smoke calls right, against a reference
+# that neither CAMS's European reanalysis, nor the EEA's stations, nor Panache ever used?
+#
+# - TROPOMI (Sentinel-5P): the total CO column and the UV aerosol index, 2019-2025, built first by
+#   the `TROPOMI` workflow with products `co` and `aai` into the release tropomi-v1. A smoke day is
+#   a 0.5° box with both a fifth more CO than its month and an index of 1 or more.
+# - AERONET: the fine days of the private extract aeronet-v1 (fetched by `Dust and smoke check`),
+#   a smoke column being a fine day whose box has that CO.
+#
+# Panache's backend does the work (`panache-smoke-check`, checked out at the commit asked with the
+# deploy key PANACHE_DEPLOY_KEY): it pools TROPOMI's months into boxes, reads the map of causes
+# over the whole domain (maps-europe-v1, private, HF_TOKEN), and counts every land cell-day, AERONET
+# site-day and benchmark smoke case. What comes out is Panache's (D114), so the counts and the
+# report go to the private dataset's `smoke-check-v1`, never to a release, an artifact, the log or
+# the summary. One job: ~3 GB of TROPOMI months and seven years of the map.
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache whose backend runs the check"
+        default: main
+
+concurrency:
+  group: smoke-check
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  PRIVATE_REFERENCE: aeronet-v1  # a folder of the private dataset
+  PRIVATE_RESULTS: smoke-check-v1  # a folder of the private dataset
+
+jobs:
+  check:
+    name: Score 2019-2025
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend and the archive's tools
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          uv sync --locked
+      - name: Take TROPOMI's months, the countries and AERONET's days
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download tropomi-v1 --repo "$GITHUB_REPOSITORY" --dir inputs/tropomi \
+            --pattern "tropomi-co-*.npz" --pattern "tropomi-aai-*.npz"
+          gh release download emissions-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
+            --pattern countries.npz
+          uv run panache-archive private download --folder "$PRIVATE_REFERENCE" \
+            --pattern aeronet-daily-v3-l20.parquet --dir inputs
+          echo "$(ls inputs/tropomi | wc -l) TROPOMI months" >> "$GITHUB_STEP_SUMMARY"
+      - name: Count
+        run: |
+          set -o pipefail
+          mkdir -p out
+          /tmp/panache/bin/panache-smoke-check run --tropomi inputs/tropomi \
+            --countries inputs/countries.npz --aeronet inputs/aeronet-daily-v3-l20.parquet \
+            --scores out/smoke-check.json 2>&1 | grep -v "HTTP Request" | tail -n 25
+      - name: Write the report
+        run: |
+          /tmp/panache/bin/panache-smoke-check report --scores out/smoke-check.json \
+            --design panache/docs/smoke-check.md --out out/smoke-check.md
+          echo "Report written" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the counts and the report, privately
+        run: |
+          uv run panache-archive private upload --folder "$PRIVATE_RESULTS" \
+            out/smoke-check.json out/smoke-check.md
