@@ -5,7 +5,8 @@
 # and Natural Earth's land and lakes (1:10 million) for the share of each cell on land.
 #
 # Usage: scripts/static-layers.sh WORKDIR [france|europe|domain]
-# Writes WORKDIR/population.tif, built_up.tif, elevation.tif and land.tif, on the region's grid.
+# Writes WORKDIR/population.tif, built_up.tif, elevation.tif and land.tif, on the region's grid;
+# over the domain, country.tif (Natural Earth's NE_ID) and countries.csv too.
 set -euo pipefail
 
 work=$1
@@ -68,19 +69,19 @@ gdalwarp -q -te "$west" "$south" "$east" "$north" -ts "$cols" "$rows" -r average
 # Land: Natural Earth's polygons burnt on cells ten times finer, lakes burnt back out, averaged.
 ne=https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson
 curl -fsSL --retry 4 -o "$work/lakes.geojson" "$ne/ne_10m_lakes.geojson"
-if [[ $region == europe || $region == domain ]]; then
+if [[ $region == europe ]]; then
   # Only the countries mapped, by ADM0_A3 (ISO_A2 is -99 for France and Norway): those Adrien
   # chose, and the small territories that would be holes among them.
   countries="'FRA','GBR','IRL','ESP','PRT','ITA','CHE','DEU','AUT','CZE','POL','SWE','NOR','FIN'"
   countries+=",'DNK','NLD','BEL','LUX','AND','LIE','MCO','SMR','VAT','IMN','JEY','GGY','GIB'"
   countries+=",'ALD','FRO'"
-  if [[ $region == domain ]]; then
-    # Those with the EEA's stations beyond the 18, judged before any map (Panache's P7).
-    countries+=",'TUR','ROU','GRC','SVK','MKD','BIH','BGR','HUN','SRB','HRV','ISL','EST','LVA'"
-    countries+=",'LTU','SVN','CYP','MLT','ALB','MNE','KOS'"
-  fi
   curl -fsSL --retry 4 -o "$work/land.geojson" "$ne/ne_10m_admin_0_countries.geojson"
   where=(-l ne_10m_admin_0_countries -where "ADM0_A3 IN ($countries)")
+elif [[ $region == domain ]]; then
+  # Every country's land: the maps choose which they draw from each cell's country (Panache's
+  # D152).
+  curl -fsSL --retry 4 -o "$work/land.geojson" "$ne/ne_10m_admin_0_countries.geojson"
+  where=(-l ne_10m_admin_0_countries)
 else
   curl -fsSL --retry 4 -o "$work/land.geojson" "$ne/ne_10m_land.geojson"
   where=(-l ne_10m_land)
@@ -90,5 +91,15 @@ gdal_rasterize -q -burn 1 -init 0 -ot Byte -te "$west" "$south" "$east" "$north"
 gdal_rasterize -q -burn 0 -l ne_10m_lakes "$work/lakes.geojson" "$work/land-fine.tif"
 gdalwarp -q -te "$west" "$south" "$east" "$north" -ts "$cols" "$rows" -r average -ot Float32 \
   -co COMPRESS=NONE "$work/land-fine.tif" "$work/land.tif"
+if [[ $region == domain ]]; then
+  # Each cell's country, as Natural Earth's NE_ID: where a polygon touches the cell, then where it
+  # holds the cell's centre, so that a coastal cell goes to the land it touches and a cell on a
+  # border to the country of its centre.
+  gdal_rasterize -q -a NE_ID -init 0 -ot Int32 -at -te "$west" "$south" "$east" "$north" \
+    -ts "$cols" "$rows" -l ne_10m_admin_0_countries "$work/land.geojson" "$work/country.tif"
+  gdal_rasterize -q -a NE_ID -l ne_10m_admin_0_countries "$work/land.geojson" "$work/country.tif"
+  ogr2ogr -f CSV "$work/countries.csv" "$work/land.geojson" \
+    -sql "SELECT NE_ID, ADM0_A3, ISO_A2_EH, NAME FROM ne_10m_admin_0_countries"
+fi
 rm "$work/land-fine.tif" "$work"/*.geojson
 ls -l "$work"/*.tif

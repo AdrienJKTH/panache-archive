@@ -369,16 +369,20 @@ def test_static_reads_gdals_four_cuts(
         out: Path,
         *,
         region: static.Region,
+        country: tuple[Path, Path] | None,
     ) -> Path:
-        asked.append((population, built_up, elevation, land, out, region))
+        asked.append((population, built_up, elevation, land, out, region, country))
         return out / "static.npz"
 
     monkeypatch.setattr("panache_archive.static.build", build)
 
     code = cli.main(["static", "--layers", str(tmp_path), "--out", "dist"])
     europe = cli.main(["static", "--layers", str(tmp_path), "--out", "dist", "--region", "europe"])
+    (tmp_path / "country.tif").touch()
+    (tmp_path / "countries.csv").touch()
+    domain = cli.main(["static", "--layers", str(tmp_path), "--out", "dist", "--region", "domain"])
 
-    assert code == europe == 0
+    assert code == europe == domain == 0
     assert asked[0] == (
         tmp_path / "population.tif",
         tmp_path / "built_up.tif",
@@ -386,8 +390,13 @@ def test_static_reads_gdals_four_cuts(
         tmp_path / "land.tif",
         Path("dist"),
         static.REGIONS["france"],
+        None,
     )
-    assert asked[1][-1] is static.REGIONS["europe"]
+    assert asked[1][-2:] == (static.REGIONS["europe"], None)
+    assert asked[2][-2:] == (
+        static.REGIONS["domain"],
+        (tmp_path / "country.tif", tmp_path / "countries.csv"),
+    )
     assert capsys.readouterr().out.split()[0] == str(Path("dist") / "static.npz")
 
 
