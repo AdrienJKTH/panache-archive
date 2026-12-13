@@ -100,8 +100,10 @@ jobs:
           gdb -batch -ex run -ex bt -ex 'frame 0' -ex 'info source' -ex 'list' -ex 'x/4i $pc' \
             --args /tmp/flexpart/FLEXPART /tmp/work/run/pathnames 2>&1 | tail -40
       - name: Show the particle output's layout
-        if: matrix.shard == 'pilot'
-        run: ncdump -h /tmp/work/run/output/partoutput_*.nc | head -60
+        if: always() && matrix.shard == 'pilot'
+        run: |
+          ls -l /tmp/work/run/output
+          for file in /tmp/work/run/output/partoutput_*.nc; do ncdump -h "$file" | head -60; done
       - name: Keep the trajectories, privately
         env:
           SHARD: ${{ matrix.shard }}
