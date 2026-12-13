@@ -14,13 +14,20 @@ edges it shares: France's (41 to 51.5° N, 5.5° W to 10° E), 1,260 by 1,860 ce
   NaN where it has no tile (the sea).
 - **Land** (share of the cell): Natural Earth's land, lakes taken out, at 1:10 million (public
   domain), burnt on cells ten times finer and averaged: what the maps keep (the sea is not drawn).
-  Over Europe, only the land of the countries mapped, so that the maps stop at their borders;
-  over the domain, of those and of the countries to be judged next (Panache's P7).
+  Over Europe, only the land of the countries mapped, so that the maps stop at their borders.
+  Over the domain, all of Natural Earth's land (Panache's D152), and beside it:
+- **Country** (over the domain): each cell's country, Natural Earth's polygon where it touches
+  the cell, then where it holds the cell's centre, so that a coastal cell goes to the land it
+  touches and a cell on a border to the country of its centre. An index from 1 into the asset's
+  list of countries, 0 where no polygon touches. The maps choose from it which countries they
+  draw, and Panache's API whether stations judged a cell's; the second asset,
+  `countries-domain-1km.npz`, holds it alone (~2 MB) for the API.
 
 GDAL cuts and averages the sources onto the grid (`scripts/static-layers.sh`); this module reads
 its four GeoTIFFs, checks they lie on the grid, and writes one `.npz` asset.
 """
 
+import csv
 import json
 import logging
 from collections.abc import Mapping
@@ -49,6 +56,10 @@ SOURCES: Final = {
     "GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA)",
     "land": "Natural Earth 1:10m land and lakes, v5.1.2 (public domain)",
 }
+COUNTRY_SOURCE: Final = "Natural Earth 1:10m admin 0 countries, v5.1.2 (public domain)"
+COUNTRIES_ASSET: Final = "countries-domain-1km.npz"
+NO_CODE: Final = "-99"
+"""Natural Earth's ISO code of land without one (Northern Cyprus, the UN's buffer zone)."""
 TOLERANCE_DEGREES: Final = 1e-9
 
 logger = logging.getLogger(__name__)
@@ -109,11 +120,7 @@ REGIONS: Final[Mapping[str, Region]] = {
         "static-europe-1km.npz",
         "the countries mapped, scripts/static-layers.sh's list",
     ),
-    "domain": Region(
-        DOMAIN_1KM,
-        "static-domain-1km.npz",
-        "the countries mapped and those to be judged, scripts/static-layers.sh's list",
-    ),
+    "domain": Region(DOMAIN_1KM, "static-domain-1km.npz", "all land"),
 }
 
 
@@ -157,6 +164,29 @@ def built_up_share(surface_m2: FloatArray, grid: Grid) -> FloatArray:
     return np.asarray(share.clip(max=1.0), dtype=np.float64)
 
 
+def countries_of(raster: Path, listing: Path, grid: Grid) -> tuple[NDArray[np.uint8], list[Any]]:
+    """Each cell's country from GDAL's burn of Natural Earth's `NE_ID` (`raster`, 0 for none),
+    as an index from 1 into the countries the grid holds, and those: the EEA's code, Natural
+    Earth's `ISO_A2_EH` (XK for Kosovo), or its `ADM0_A3` where that is -99, and the name."""
+    ids = np.nan_to_num(read_layer(raster, grid), nan=0.0).astype(np.int64)
+    found, index = np.unique(ids, return_inverse=True)
+    with listing.open(encoding="utf-8", newline="") as rows:
+        named = {int(row["NE_ID"]): row for row in csv.DictReader(rows)}
+    countries = []
+    for ne_id in found[found > 0]:
+        row = named[int(ne_id)]
+        code = row["ISO_A2_EH"] if row["ISO_A2_EH"] != NO_CODE else row["ADM0_A3"]
+        countries.append({"code": code, "name": row["NAME"]})
+    codes = [entry["code"] for entry in countries]
+    if len(set(codes)) != len(codes):
+        raise ValueError(f"countries share a code: {sorted(codes)}")
+    if len(countries) > np.iinfo(np.uint8).max:
+        raise ValueError(f"{len(countries)} countries, more than a byte counts")
+    # `found` starts with 0 where some cell has no country: the index then counts from 1 already.
+    country = index.reshape(ids.shape) + (0 if found[0] == 0 else 1)
+    return country.astype(np.uint8), countries
+
+
 def build(
     population: Path,
     built_up: Path,
@@ -165,8 +195,11 @@ def build(
     out: Path,
     *,
     region: Region = REGIONS["france"],
+    country: tuple[Path, Path] | None = None,
 ) -> Path:
-    """The `.npz` asset: the four layers, rows from the south, and what they are."""
+    """The `.npz` asset: the four layers, rows from the south, and what they are; with `country`
+    (GDAL's raster of `NE_ID` and Natural Earth's list), each cell's country too, also written
+    alone to `COUNTRIES_ASSET`."""
     grid = region.grid
     layers = {
         "population": population_density(read_layer(population, grid), grid),
@@ -174,7 +207,7 @@ def build(
         "elevation": read_layer(elevation, grid),
         "land": np.nan_to_num(read_layer(land, grid), nan=0.0).clip(0, 1),
     }
-    about = {
+    about: dict[str, Any] = {
         "grid": {
             "south": grid.box.south,
             "north": grid.box.north,
@@ -196,6 +229,19 @@ def build(
     out.mkdir(parents=True, exist_ok=True)
     path = out / region.asset
     arrays: dict[str, Any] = {name: values.astype(np.float32) for name, values in layers.items()}
+    if country is not None:
+        cells, countries = countries_of(*country, grid)
+        arrays["country"] = cells
+        about |= {"countries": countries, "sources": SOURCES | {"country": COUNTRY_SOURCE}}
+        about["units"] |= {"country": "index from 1 into countries, 0 for none"}
+        np.savez_compressed(
+            out / COUNTRIES_ASSET,
+            country=cells,
+            about=np.array(json.dumps({k: about[k] for k in ("grid", "countries", "built")})),
+        )
+        logger.info(
+            "country: %d countries, %d cells without one", len(countries), (cells == 0).sum()
+        )
     np.savez_compressed(
         path, lats=grid.lats, lons=grid.lons, about=np.array(json.dumps(about)), **arrays
     )

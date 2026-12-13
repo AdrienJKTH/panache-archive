@@ -483,6 +483,7 @@ def _targets(args: argparse.Namespace) -> int:
 
 def _static(args: argparse.Namespace) -> int:
     layers = Path(args.layers)
+    country = (layers / "country.tif", layers / "countries.csv")
     path = static.build(
         layers / "population.tif",
         layers / "built_up.tif",
@@ -490,6 +491,7 @@ def _static(args: argparse.Namespace) -> int:
         layers / "land.tif",
         Path(args.out),
         region=static.REGIONS[args.region],
+        country=country if all(p.exists() for p in country) else None,
     )
     print(path)
     return 0

@@ -165,3 +165,42 @@ def test_build_writes_the_four_layers_and_what_they_are(tmp_path: Path) -> None:
     assert about["grid"]["cells_per_degree"] == 120
     assert about["units"]["population"] == "inhabitants/km²"
     assert set(about["sources"]) == {"population", "built_up", "elevation", "land"}
+
+
+def test_the_domain_s_cells_name_their_country(tmp_path: Path) -> None:
+    rows, cols = SMALL.shape
+    layer = np.full((rows, cols), 1159320379, np.int32)  # France's NE_ID
+    layer[:, 8:] = 1159321377  # Northern Cyprus, whose ISO code is -99
+    layer[0, :] = 0  # the sea
+    raster = geotiff(tmp_path / "country.tif", layer)
+    listing = tmp_path / "countries.csv"
+    listing.write_text(
+        "NE_ID,ADM0_A3,ISO_A2_EH,NAME\n"
+        "1159320379,FRA,FR,France\n"
+        "1159321377,CYN,-99,N. Cyprus\n"
+        "1159320401,DEU,DE,Germany\n",
+        encoding="utf-8",
+    )
+    population = geotiff(tmp_path / "population.tif", np.ones((rows, cols), np.float32))
+    zeros = geotiff(tmp_path / "zeros.tif", np.zeros((rows, cols), np.float32))
+    region = static.Region(SMALL, "small.npz", "all land")
+
+    path = static.build(
+        population, zeros, zeros, zeros, tmp_path / "dist", region=region, country=(raster, listing)
+    )
+
+    with np.load(path) as asset:
+        country = asset["country"]
+        about = json.loads(str(asset["about"]))
+    assert country.dtype == np.uint8
+    assert about["countries"] == [
+        {"code": "FR", "name": "France"},
+        {"code": "CYN", "name": "N. Cyprus"},
+    ]
+    # Rows from the south: the GeoTIFF's first row, the sea, is the grid's last.
+    assert country[-1].tolist() == [0] * cols
+    assert country[0, :8].tolist() == [1] * 8
+    assert country[0, 8:].tolist() == [2] * (cols - 8)
+    with np.load(tmp_path / "dist" / static.COUNTRIES_ASSET) as alone:
+        assert alone["country"].tolist() == country.tolist()
+        assert json.loads(str(alone["about"]))["countries"] == about["countries"]
