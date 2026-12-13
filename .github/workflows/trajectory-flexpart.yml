@@ -1,0 +1,103 @@
+name: Trajectory check against FLEXPART
+run-name: >-
+  ${{ github.event_name == 'pull_request' && github.event.pull_request.title || 'Trajectory check against FLEXPART' }}
+
+# Panache's D165: do Panache's back-trajectories (ERA5's winds, its own integrator) agree with
+# FLEXPART's (GPL v3, built here from its pinned commit) on NCEP's GFS analyses? The analyses are
+# NOAA's, served without an account by its Open Data bucket (from 2021) and NCEI's THREDDS
+# server (before), and are deleted as the run passes them. What comes out is Panache's (D114):
+# the trajectories go to the private dataset's `trajectory-flexpart-v1`, never to a release, an
+# artifact, the log or the summary.
+#
+# Labelling a pull request `pilot-flexpart` runs two trajectories (one on each GRIB version);
+# `full-flexpart` runs the whole sample.
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache to run"
+        default: main
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: trajectory-flexpart-${{ github.event.label.name || 'run' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  # The branch under test until it is on main.
+  PANACHE_REF: ${{ inputs.panache || 'feat/trajectory-flexpart' }}
+  FLEXPART_COMMIT: d511c8cf8877a7fd1e57c48308706d0930687a62  # v11.2
+  PRIVATE_RESULTS: trajectory-flexpart-v1  # a folder of the private dataset
+
+jobs:
+  run:
+    name: ${{ matrix.shard == 'pilot' && 'Pilot' || format('Shard {0}', matrix.shard) }}
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.event.label.name == 'pilot-flexpart'
+      || github.event.label.name == 'full-flexpart'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 6  # NCEI's server is a shared public one
+      matrix:
+        shard: ${{ fromJSON(github.event.label.name == 'pilot-flexpart' && '["pilot"]' || '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ env.PANACHE_REF }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend and the archive's tools
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          uv sync --locked
+      - name: Build FLEXPART
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gfortran libeccodes-dev libnetcdf-dev libnetcdff-dev netcdf-bin > /dev/null
+          git clone -q https://gitlab.phaidra.org/flexpart/flexpart.git /tmp/flexpart-src
+          git -C /tmp/flexpart-src checkout -q "$FLEXPART_COMMIT"
+          modules=$(dirname "$(find /usr/include /usr/lib -name eccodes.mod | head -1)")
+          make -C /tmp/flexpart-src/src -f makefile eta=no arch="x86-64 -g" GIT_VERSION=v11.2 \
+            CPATH="/usr/include:$modules" LIBRARY_PATH=/usr/lib/x86_64-linux-gnu > /tmp/build.log 2>&1 \
+            || { tail -40 /tmp/build.log; exit 1; }
+          mkdir -p /tmp/flexpart
+          cp /tmp/flexpart-src/src/FLEXPART /tmp/flexpart/
+          cp -r /tmp/flexpart-src/options /tmp/flexpart/options
+      - name: Follow both models
+        env:
+          SHARD: ${{ matrix.shard }}
+          OMP_STACKSIZE: 512M  # FLEXPART keeps large arrays on the stack
+        run: |
+          ulimit -s unlimited
+          mkdir -p out
+          if [ "$SHARD" = pilot ]; then
+            which=(--only grenoble-dust-2021-02,paris-buildup-2016-12)
+          else
+            which=(--shard "$SHARD" --of 12)
+          fi
+          /tmp/panache/bin/panache-trajectory-flexpart run "${which[@]}" \
+            --flexpart /tmp/flexpart --work /tmp/work --out "out/paths-$SHARD.npz"
+      - name: Show the particle output's layout
+        if: matrix.shard == 'pilot'
+        run: ncdump -h /tmp/work/run/output/partoutput_*.nc | head -60
+      - name: Keep the trajectories, privately
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          folder="$PRIVATE_RESULTS"
+          [ "$SHARD" = pilot ] && folder="$PRIVATE_RESULTS-pilot"
+          uv run panache-archive private upload --folder "$folder" "out/paths-$SHARD.npz"
