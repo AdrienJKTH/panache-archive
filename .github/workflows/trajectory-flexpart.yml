@@ -91,10 +91,22 @@ jobs:
           fi
           /tmp/panache/bin/panache-trajectory-flexpart run "${which[@]}" \
             --flexpart /tmp/flexpart --work /tmp/work --out "out/paths-$SHARD.npz"
+      - name: Locate a crash
+        if: failure() && matrix.shard == 'pilot'
+        run: |
+          sudo apt-get install -y -qq gdb > /dev/null
+          ulimit -s unlimited
+          cd /tmp/work/run
+          gdb -batch -ex run -ex bt -ex 'frame 0' -ex 'info source' -ex 'list' -ex 'x/4i $pc' \
+            --args /tmp/flexpart/FLEXPART /tmp/work/run/pathnames 2>&1 | tail -40
       - name: Show the particle output's layout
-        if: matrix.shard == 'pilot'
-        run: ncdump -h /tmp/work/run/output/partoutput_*.nc | head -60
+        if: always() && matrix.shard == 'pilot'
+        run: |
+          ls -l /tmp/work/run/output
+          for file in /tmp/work/run/output/partoutput_*.nc; do ncdump -h "$file" | head -60; done
       - name: Keep the trajectories, privately
+        # Also when too many trajectories failed: the ones computed are kept.
+        if: always() && hashFiles('out/*.npz') != ''
         env:
           SHARD: ${{ matrix.shard }}
         run: |
