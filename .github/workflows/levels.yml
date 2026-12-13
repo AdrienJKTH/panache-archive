@@ -1,0 +1,88 @@
+name: Levels
+
+# Builds each cell's level on the days after the archive (Panache's D162) into the private
+# levels-europe-v1: PM2.5 and PM10, the median of the 365 days before each day (at least 180), from
+# the archive's last year (cams-europe-v1) and the year under way (cams-europe-stream-v1), up to
+# 21 days past the stream's last day, for the whole domain at once. Panache's map of the present
+# (the Live maps and Analysed workflows) and its Here, today divide each day by it before classing
+# it against the edges of the ratios (Seasons). Panache's own backend builds them
+# (`panache-domain-maps levels`, checked out with the deploy key PANACHE_DEPLOY_KEY, since
+# Panache's repository is private). One `.days` file a pollutant and year, named after its last
+# day; the files it replaces are deleted once the new ones are up.
+#
+# Twice a week, after the CAMS stream's weekly build: a run takes ~15 minutes.
+
+on:
+  schedule:
+    - cron: "47 13 * * 3"
+    - cron: "47 13 * * 6"
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache whose backend builds them"
+        default: main
+
+concurrency:
+  group: levels
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: levels-europe-v1
+
+jobs:
+  build:
+    name: Build and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache || 'main' }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Build the levels
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+          /usr/bin/time -v -o time.txt \
+            /tmp/panache/bin/panache-domain-maps levels --out dist --workers 4 \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Report the time, memory and size
+        if: always()
+        run: |
+          {
+            grep -E "Elapsed|Maximum resident" time.txt || true
+            du -ch dist/*.days 2> /dev/null | tail -1 || true
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publish, privately
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$RELEASE" dist/*.days
+      - name: Delete the files they replace
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uv run panache-archive private list --folder "$RELEASE" > listed.txt
+          ls dist > built.txt
+          mapfile -t stale < <(grep -vxF -f built.txt listed.txt || true)
+          if (( ${#stale[@]} )); then
+            uv run panache-archive private delete --folder "$RELEASE" "${stale[@]}"
+            echo "Deleted: ${stale[*]}" >> "$GITHUB_STEP_SUMMARY"
+          fi
