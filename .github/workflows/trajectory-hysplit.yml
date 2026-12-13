@@ -1,0 +1,44 @@
+name: Trajectory check against HYSPLIT
+run-name: >-
+  ${{ github.event_name == 'pull_request' && github.event.pull_request.title || 'Trajectory check against HYSPLIT' }}
+
+# Panache's D164. The label `hysplit-terms` reads the licence shipped inside NOAA's public
+# (unregistered) Linux build of HYSPLIT before anything runs it: READY's web pages sit behind a
+# browser check, the build itself is served as a plain file.
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+env:
+  HYSPLIT_URL: https://www.ready.noaa.gov/data/web/models/hysplit4/linux_trial/hysplit.v5.4.2_x86_64_public.tar.gz
+
+jobs:
+  terms:
+    name: Read HYSPLIT's terms
+    if: github.event.label.name == 'hysplit-terms'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Fetch NOAA's public build and print its terms
+        run: |
+          mkdir hysplit
+          curl -sSfL --retry 3 "$HYSPLIT_URL" -o hysplit.tar.gz
+          sha256sum hysplit.tar.gz
+          tar -xzf hysplit.tar.gz -C hysplit --strip-components=1
+          find hysplit -maxdepth 2 | sort
+          echo "=== files that may hold terms ==="
+          find hysplit -iregex '.*\(licen\|agree\|terms\|copyright\|disclaim\|readme\|notice\|use\)[^/]*' -type f | sort
+          grep -rilI -E 'redistribut|use agreement|license agreement' hysplit | sort | head -40 || true
+          echo "=== their text ==="
+          {
+            find hysplit -maxdepth 2 -iregex '.*\(licen\|agree\|terms\|copyright\|disclaim\|readme\|notice\)[^/]*' -type f
+            grep -rilI -E 'redistribut|use agreement|license agreement' hysplit || true
+          } | sort -u | head -20 | while read -r file; do
+            echo "----- $file -----"
+            head -c 20000 "$file"
+            echo
+          done
