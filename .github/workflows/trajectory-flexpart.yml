@@ -105,6 +105,8 @@ jobs:
           ls -l /tmp/work/run/output
           for file in /tmp/work/run/output/partoutput_*.nc; do ncdump -h "$file" | head -60; done
       - name: Keep the trajectories, privately
+        # Also when too many trajectories failed: the ones computed are kept.
+        if: always() && hashFiles('out/*.npz') != ''
         env:
           SHARD: ${{ matrix.shard }}
         run: |
