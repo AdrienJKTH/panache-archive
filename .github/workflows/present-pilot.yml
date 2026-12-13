@@ -6,9 +6,15 @@ name: Pilot of the present's 1 km
 #   2. trains the live model on CAMS's stream and IFS's weather, 6 March 2024 to 2025;
 #   3. checks the month at those stations, out of area, beside the stream;
 #   4. maps the month.
-# The model goes to the private dataset's folder downscaled-live-v1, the scores and the maps to
-# present-pilots/<run>: nothing Panache computes is in a release, an artifact, the log or the
-# summary (D114). The stream and IFS are read from Open-Meteo's public bucket on AWS.
+# The model goes to the private dataset's folder `models` (downscaled-live-v1, the live one, by
+# default), the scores and the maps to present-pilots/<run>: nothing Panache computes is in a
+# release, an artifact, the log or the summary (D114). The stream and IFS are read from
+# Open-Meteo's public bucket on AWS.
+#
+# Panache's D152: with `domain`, the stations of downscaling-domain-v1's countries join the
+# training and the check, and its fixed layers over the whole domain are read; a candidate model
+# goes to another folder than the live one until its check is read. Without `map`, the month is
+# checked and not mapped.
 
 on:
   workflow_dispatch:
@@ -25,13 +31,24 @@ on:
       pollutants:
         description: "The pollutants, a JSON list"
         default: '["nitrogen_dioxide", "ozone"]'
+      domain:
+        description: "Join downscaling-domain-v1's countries and read its fixed layers"
+        type: boolean
+        default: false
+      models:
+        description: "The private dataset's folder the model goes to"
+        default: downscaled-live-v1
+      map:
+        description: "Map the month too"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 env:
   FOLDER: present-pilots/${{ github.run_id }}  # a folder of the private dataset
-  MODELS: downscaled-live-v1  # another
+  MODELS: ${{ inputs.models }}  # another
   FIRST: ${{ inputs.first }}
   LAST: ${{ inputs.last }}
 
@@ -46,6 +63,7 @@ jobs:
         pollutant: ${{ fromJSON(inputs.pollutants) }}
     env:
       POLLUTANT: ${{ matrix.pollutant }}
+      DOMAIN: ${{ inputs.domain }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -71,6 +89,11 @@ jobs:
         run: |
           gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
             --pattern "stations-*-$POLLUTANT.parquet" --pattern "static-europe-1km.npz"
+          if [ "$DOMAIN" = true ]; then
+            gh release download downscaling-domain-v1 --repo "$GITHUB_REPOSITORY" --dir domain \
+              --pattern "stations-*-$POLLUTANT.parquet" --pattern "static-domain-1km.npz"
+            echo "DOMAIN_FOLDER=domain" >> "$GITHUB_ENV"
+          fi
           gh release download stations-live-v1 --repo "$GITHUB_REPOSITORY" --dir kept \
             --pattern eea-metadata.csv.gz
       - name: The month's station hours
@@ -81,7 +104,8 @@ jobs:
         run: |
           [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
           /usr/bin/time -v -o train.txt /tmp/panache/bin/panache-downscaling-present-maps train \
-            --europe inputs --pollutant "$POLLUTANT" --out models
+            --europe inputs ${DOMAIN_FOLDER:+--domain "$DOMAIN_FOLDER"} --pollutant "$POLLUTANT" \
+            --out models
           grep -E "Elapsed|Maximum resident" train.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the model, privately
         env:
@@ -92,7 +116,8 @@ jobs:
           mkdir -p out
           # The tables are printed to a file: the log of a public repository is public.
           /usr/bin/time -v -o check.txt /tmp/panache/bin/panache-downscaling-present-maps check \
-            --europe inputs --pollutant "$POLLUTANT" --live live --first "$FIRST" --last "$LAST" \
+            --europe inputs ${DOMAIN_FOLDER:+--domain "$DOMAIN_FOLDER"} --pollutant "$POLLUTANT" \
+            --live live --first "$FIRST" --last "$LAST" \
             --out "out/check-$POLLUTANT.json" > "out/check-$POLLUTANT.md"
           grep -E "Elapsed|Maximum resident" check.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the scores, privately
@@ -100,12 +125,14 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: uv run panache-archive private upload --folder "$FOLDER" out/*
       - name: Map the month
+        if: inputs.map
         run: |
           /usr/bin/time -v -o map.txt /tmp/panache/bin/panache-downscaling-present-maps map \
-            --europe inputs --pollutant "$POLLUTANT" --models models --first "$FIRST" \
-            --last "$LAST" --out maps | tee -a "$GITHUB_STEP_SUMMARY"
+            --europe inputs ${DOMAIN_FOLDER:+--domain "$DOMAIN_FOLDER"} --pollutant "$POLLUTANT" \
+            --models models --first "$FIRST" --last "$LAST" --out maps | tee -a "$GITHUB_STEP_SUMMARY"
           grep -E "Elapsed|Maximum resident" map.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the maps, privately
+        if: inputs.map
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: uv run panache-archive private upload --folder "$FOLDER" maps/*
