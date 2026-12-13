@@ -19,22 +19,24 @@ def source(tmp_path: Path) -> Path:
         tmp_path / "src",
         {
             "panache/__init__.py": "",
-            "panache/compute_app.py": (
-                "import numpy\n"
-                "import panache.config\n"
-                "from panache.downscaling import fine\n"
-                "from panache.sources.archive import ArchiveFiles\n"
-            ),
-            "panache/fetch_archive.py": "from panache.config import Settings\n",
-            "panache/config.py": "",
-            "panache/downscaling/__init__.py": "",
-            "panache/downscaling/fine.py": "",
-            "panache/sources/__init__.py": "",
-            "panache/sources/archive.py": "from panache.sources import base\n",
-            "panache/sources/base.py": "",
-            "panache/verdict.py": "SECRET = 1\n",
             "panache/api/__init__.py": "",
-            "panache/api/stories.py": "from panache.config import Settings\n",
+            "panache/api/compute_app.py": (
+                "import numpy\n"
+                "import panache.core.config\n"
+                "from panache.core.downscaling import fine\n"
+                "from panache.core.sources.archive import ArchiveFiles\n"
+            ),
+            "panache/api/routes/__init__.py": "",
+            "panache/api/routes/stories.py": "from panache.core.config import Settings\n",
+            "panache/core/__init__.py": "",
+            "panache/core/fetch_archive.py": "from panache.core.config import Settings\n",
+            "panache/core/config.py": "",
+            "panache/core/downscaling/__init__.py": "",
+            "panache/core/downscaling/fine.py": "",
+            "panache/core/sources/__init__.py": "",
+            "panache/core/sources/archive.py": "from panache.core.sources import base\n",
+            "panache/core/sources/base.py": "",
+            "panache/core/verdict.py": "SECRET = 1\n",
         },
     )
 
@@ -44,14 +46,16 @@ def test_only_what_the_computation_imports_is_kept(source: Path) -> None:
 
     assert found == {
         "panache/__init__.py",
-        "panache/compute_app.py",
-        "panache/config.py",
-        "panache/downscaling/__init__.py",
-        "panache/downscaling/fine.py",
-        "panache/fetch_archive.py",
-        "panache/sources/__init__.py",
-        "panache/sources/archive.py",
-        "panache/sources/base.py",
+        "panache/api/__init__.py",
+        "panache/api/compute_app.py",
+        "panache/core/__init__.py",
+        "panache/core/config.py",
+        "panache/core/downscaling/__init__.py",
+        "panache/core/downscaling/fine.py",
+        "panache/core/fetch_archive.py",
+        "panache/core/sources/__init__.py",
+        "panache/core/sources/archive.py",
+        "panache/core/sources/base.py",
     }
 
 
@@ -70,10 +74,10 @@ def test_the_bundle_holds_the_card_the_pins_and_the_code(source: Path, tmp_path:
     out = tmp_path / "out"
     assert (out / "Dockerfile").exists()
     assert (out / "requirements.txt").read_text(encoding="utf-8") == "numpy==2\n"
-    assert (out / "panache" / "compute_app.py").exists()
-    assert not (out / "panache" / "verdict.py").exists()
-    assert not (out / "panache" / "api").exists()
-    assert len(files) == 9
+    assert (out / "panache" / "api" / "compute_app.py").exists()
+    assert not (out / "panache" / "core" / "verdict.py").exists()
+    assert not (out / "panache" / "api" / "routes").exists()
+    assert len(files) == 11
 
 
 class FakeHub:
@@ -125,4 +129,4 @@ def test_the_cli_bundles_and_deploys(
     assert cli.main([*args, "--out", str(tmp_path / "out")]) == 0
 
     assert [name for name, _ in hub.calls] == ["create", "upload"]
-    assert "9 files of Panache" in capsys.readouterr().out
+    assert "11 files of Panache" in capsys.readouterr().out

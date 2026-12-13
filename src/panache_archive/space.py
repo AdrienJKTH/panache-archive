@@ -3,8 +3,8 @@
 Panache's button "compute in high definition" needs a machine that is not Adrien's, and a free
 Space is one. But a public Space's image can be pulled by anyone, and Panache's repository is
 private: only the computation goes there (Adrien's choice, 2026-11-06). So the Space's files are
-worked out, not listed: `panache.compute_app`, `panache.fetch_archive` and what they import, and
-nothing else of Panache's code.
+worked out, not listed: `panache.api.compute_app`, `panache.core.fetch_archive` and what they
+import, and nothing else of Panache's code (its layers since Panache's D161).
 """
 
 import ast
@@ -17,7 +17,7 @@ from typing import Final, Protocol
 logger = logging.getLogger(__name__)
 
 REPOSITORY: Final = "adrien4916/panache-compute"
-ROOTS: Final = ("panache.compute_app", "panache.fetch_archive")
+ROOTS: Final = ("panache.api.compute_app", "panache.core.fetch_archive")
 PACKAGE: Final = "panache"
 
 
