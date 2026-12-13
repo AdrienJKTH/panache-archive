@@ -63,6 +63,11 @@ HOURLY: Final = "hour"
 DAILY: Final = "day"
 """The service's and the files' names of an hourly and a daily value."""
 UNIT: Final = "ug.m-3"
+NOT_MEASURED: Final = (-100.0, 9999.0)
+"""Values at or beyond these are no measurement, though some networks flag them valid (Panache's
+D152): Turkey's -9999 on 14 % of its NO₂ days and 20 % of its ozone days, days pulled below
+-10 µg/m³ in Croatia, Latvia and Romania, Kosovo's ozone days of 2,500 (two hours of 9999 in an
+8-hour mean), a Bosnian point's 99999. A concentration's noise near zero is a few µg/m³."""
 MIN_HOURS: Final = 18
 """Valid hours a UTC day needs for a daily mean (75 %), as CAMS's daily means (Panache's D69)."""
 FILE_HOURS_AHEAD_OF_UTC: Final = np.timedelta64(1, "h")
@@ -204,7 +209,8 @@ def daily_means(content: bytes, statistic: str = MEAN, screen: Screen | None = N
     maximum 8-hour mean (`MAX_8H_MEAN`), from enough valid 8-hour means (`daily`). A mean's days
     without enough hours take the value the file reports for the day, if any.
 
-    An hour the file holds twice counts once, with its first value. `screen`, when given, drops
+    A value the file flags valid but beyond `NOT_MEASURED` is left out, as an invalid one. An hour
+    the file holds twice counts once, with its first value. `screen`, when given, drops
     the hours and the reported days' values it does not keep, before any statistic.
     """
     table = pq.read_table(
@@ -223,7 +229,8 @@ def daily_means(content: bytes, statistic: str = MEAN, screen: Screen | None = N
     valid = (
         (table["Unit"].to_numpy(zero_copy_only=False) == UNIT)
         & (table["Validity"].to_numpy() >= 1)
-        & ~np.isnan(values)
+        & (values > NOT_MEASURED[0])
+        & (values < NOT_MEASURED[1])
     )
     keep = valid & (aggregation == HOURLY)
     hours, first = np.unique(starts[keep], return_index=True)

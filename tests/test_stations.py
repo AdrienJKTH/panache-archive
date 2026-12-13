@@ -91,6 +91,19 @@ def test_days_need_18_valid_hours() -> None:
     assert found.days.astype(str).tolist() == ["2021-02-06"]
 
 
+def test_fill_values_flagged_valid_are_no_hours() -> None:
+    # Turkey's files flag -9999 valid: with it, the day's mean would be -9582.
+    filled = hours(datetime(2021, 2, 6, 1), [-9999.0] + [20.0] * 23)
+    noisy = hours(datetime(2021, 2, 7, 1), [-0.5] * 18)
+    high = hours(datetime(2021, 2, 8, 1), [9999.0] * 6 + [99999.0] + [30.0] * 17)
+
+    found = stations.daily_means(station_file("SPO-TR0001_8", filled + noisy + high))
+
+    assert found.days.astype(str).tolist() == ["2021-02-06", "2021-02-07"]
+    assert found.means.tolist() == [20.0, -0.5]
+    assert found.hours.tolist() == [23, 18]
+
+
 def test_ozone_takes_the_day_s_highest_8_hour_mean() -> None:
     # UTC hours 0-11 at 50, 12-19 at 100, 20-23 at 50: the mean ending at 20:00 is the highest.
     rows = hours(datetime(2021, 7, 1, 1), [50.0] * 12 + [100.0] * 8 + [50.0] * 4)
