@@ -2,7 +2,7 @@ name: Compute Space
 
 # Deploys the Hugging Face Space that computes views at ~100 m (Panache's D74): the Dockerfile and
 # card of `space/`, and of Panache's backend, checked out at the commit asked with the deploy key
-# PANACHE_DEPLOY_KEY, only what `panache.compute_app` imports: a public Space's image can be pulled
+# PANACHE_DEPLOY_KEY, only what `panache.api.compute_app` imports: a public Space's image can be pulled
 # by anyone, and Panache's repository is private. The Space then builds itself, its data included.
 
 on:

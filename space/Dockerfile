@@ -13,8 +13,8 @@ COPY panache panache
 
 ENV PYTHONPATH=/app PANACHE_DATA_DIR=/data
 RUN mkdir -p /data \
-    && python -m panache.fetch_archive --compute \
+    && python -m panache.core.fetch_archive --compute \
     && chmod -R a+rwX /data
 
-CMD ["uvicorn", "panache.compute_app:create_compute_app", "--factory", \
+CMD ["uvicorn", "panache.api.compute_app:create_compute_app", "--factory", \
      "--host", "0.0.0.0", "--port", "7860"]
