@@ -71,7 +71,7 @@ jobs:
           git clone -q https://gitlab.phaidra.org/flexpart/flexpart.git /tmp/flexpart-src
           git -C /tmp/flexpart-src checkout -q "$FLEXPART_COMMIT"
           modules=$(dirname "$(find /usr/include /usr/lib -name eccodes.mod | head -1)")
-          make -C /tmp/flexpart-src/src -f makefile eta=no arch=x86-64 GIT_VERSION=v11.2 \
+          make -C /tmp/flexpart-src/src -f makefile eta=no arch="x86-64 -g" GIT_VERSION=v11.2 \
             CPATH="/usr/include:$modules" LIBRARY_PATH=/usr/lib/x86_64-linux-gnu > /tmp/build.log 2>&1 \
             || { tail -40 /tmp/build.log; exit 1; }
           mkdir -p /tmp/flexpart
@@ -80,7 +80,9 @@ jobs:
       - name: Follow both models
         env:
           SHARD: ${{ matrix.shard }}
+          OMP_STACKSIZE: 512M  # FLEXPART keeps large arrays on the stack
         run: |
+          ulimit -s unlimited
           mkdir -p out
           if [ "$SHARD" = pilot ]; then
             which=(--only grenoble-dust-2021-02,paris-buildup-2016-12)
