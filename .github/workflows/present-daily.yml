@@ -57,7 +57,8 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           used=$(uv run panache-archive private used)
-          echo "The private dataset takes $used bytes" >> "$GITHUB_STEP_SUMMARY"
+          # In the log too, where a session reads it before a run (Panache's D133, D152).
+          echo "The private dataset takes $used bytes" | tee -a "$GITHUB_STEP_SUMMARY"
           if (( used > LIMIT_BYTES )); then
             echo "::error::The private dataset takes $used bytes, above $LIMIT_BYTES:" \
               "nothing written. Free room or choose where the maps go." >&2
