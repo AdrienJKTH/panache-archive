@@ -1,11 +1,12 @@
 name: Catch-up of the present's 1 km
 
 # Panache's P7, step 3: the 1 km maps of the four pollutants (D136) from 1 January 2026 to
-# yesterday, over the 18 countries, with the live models the pilots trained (the private
-# dataset's downscaled-live-v1). One job a pollutant and month, each writing one `.days` file back there
-# (`panache-downscaling-present-maps map`), ~2.4 GB in all (estimated from October). A month
-# already there is skipped, so that a run takes up where another stopped. Nothing Panache computes
-# is in a release, an artifact or the log (D114).
+# yesterday, with the live models the pilots trained (the private dataset's downscaled-live-v1).
+# Over the 18 countries until Panache's D152, then over the whole domain's fixed layers, whose
+# land Panache draws for the countries it chooses. One job a pollutant and month, each writing one
+# `.days` file back there (`panache-downscaling-present-maps map`). A month already there is
+# skipped, so that a run takes up where another stopped. Nothing Panache computes is in a
+# release, an artifact or the log (D114).
 #
 # A pollutant with a stations' ledger in innovations-live-v1 is drawn and corrected by each day's
 # stations (Panache's D140) into a `corrected` month, even where the stream's month is there:
@@ -130,8 +131,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
-            --pattern static-europe-1km.npz
+          # The fixed layers over the whole domain (Panache's D152): its maps draw the land of
+          # the countries Panache chooses from each cell's country, beyond the 18 (D79).
+          mkdir -p inputs
+          gh release download downscaling-domain-v1 --repo "$GITHUB_REPOSITORY" --dir domain \
+            --pattern static-domain-1km.npz
           uv run panache-archive private download --folder "$FOLDER" \
             --pattern "downscaling-present-$POLLUTANT.lgb.txt" --dir models
           mkdir -p ledgers
@@ -144,7 +148,8 @@ jobs:
         run: |
           [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
           /usr/bin/time -v -o map.txt /tmp/panache/bin/panache-downscaling-present-maps map \
-            --europe inputs --pollutant "$POLLUTANT" --models models --ledgers ledgers \
+            --europe inputs --domain domain --pollutant "$POLLUTANT" --models models \
+            --ledgers ledgers \
             --first "$FIRST" --last "$LAST" --out maps | tee -a "$GITHUB_STEP_SUMMARY"
           grep -E "Elapsed|Maximum resident" map.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the month, privately
