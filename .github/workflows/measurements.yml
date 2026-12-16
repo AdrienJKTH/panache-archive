@@ -10,6 +10,10 @@ name: Measurement register
 # - `xaire`: Barcelona 2018, Zenodo 4925845, CC BY 4.0 (one CSV of ~78 kB);
 # - `luxembourg-2021`: Pacte climat 2021, geoportail.lu's OGC API collection 2400, CC0 (85 points).
 #
+# `discover` (an input) also asks Zenodo's and data.europa.eu's search APIs for candidate sources
+# in eight languages (`panache-measurements discover`): public catalogues' metadata, so the list is
+# logged as well as kept; a candidate enters the register only once a reader is written for it.
+#
 # The scores and grades are Panache's (D114): they go to the private dataset only, never to a
 # release, an artifact, the log or the step summary, which only count rows and flags.
 
@@ -22,6 +26,10 @@ on:
       sources:
         description: "The sources to collect, a JSON list"
         default: '["xaire", "luxembourg-2021"]'
+      discover:
+        description: "Also search the open-data catalogues for candidate sources"
+        type: boolean
+        default: false
 
 concurrency:
   group: measurements
@@ -36,6 +44,7 @@ env:
 jobs:
   collect:
     name: Source ${{ matrix.source }}
+    if: inputs.sources != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -77,3 +86,33 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: uv run panache-archive private upload --folder "$RELEASE" out/*.parquet out/*-quality.json
+
+  discover:
+    name: Discover candidate sources
+    if: inputs.discover
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Search the catalogues
+        run: |
+          mkdir -p out
+          /tmp/panache/bin/panache-measurements discover --out out
+          echo "$(($(wc -l < out/candidates.csv) - 1)) candidates" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the list, privately
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$RELEASE" out/candidates.csv
