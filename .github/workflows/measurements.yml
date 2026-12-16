@@ -68,10 +68,10 @@ jobs:
           # The log names the campaign's score: kept off the public log (D114).
           /tmp/panache/bin/panache-measurements collect --source "$SOURCE" --out out \
             > collect.log 2>&1 || { grep -v " score " collect.log | tail -n 20; exit 1; }
-          # Counts only: rows, usable rows, and how often each flag was raised.
+          # Counts only (log and summary): rows, usable rows, how often each flag was raised.
           for summary in out/*-quality.json; do
             jq -r '"\(.report.campaign): \(.report.rows) rows, \(.report.usable) usable, \(.report.outdoor_usable) outdoor, \(.rejected | length) rejected; flags \(.report.flags | tojson); published correction \(.report.correction // "none")"' \
-              "$summary" >> "$GITHUB_STEP_SUMMARY"
+              "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: Keep the register, privately
         env:
