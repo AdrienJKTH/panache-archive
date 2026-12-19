@@ -1,0 +1,83 @@
+name: Particle ratio
+
+# Panache's issue #475 and proposal P13: how often the stored 1 km maps put PM2.5 above PM10, and how
+# far their PM2.5/PM10 ratio drifts from the stations'. Panache's backend (`panache-particle-ratio
+# run`, checked out at the commit asked with the deploy key PANACHE_DEPLOY_KEY) reads every ninth day
+# of 2013-2025 of both maps over HTTP ranges from the private dataset (downscaled-europe-v1, ~1 GB in
+# all), the EEA's background stations measuring both (release downscaling-europe-v1) and CAMS's
+# PM2.5 and PM10 at their cells (cams-europe-v1). Nothing is downloaded from outside this repository
+# and its dataset.
+#
+# The scores are Panache's (D114): the report and its JSON go to the private dataset's folder
+# particle-ratio-v1 only, never to a release, an artifact, the log or the step summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache to run"
+        default: main
+      first:
+        description: "The first sampled day (YYYY-MM-DD)"
+        default: "2013-01-01"
+      last:
+        description: "The last day of the sample (YYYY-MM-DD)"
+        default: "2025-12-31"
+
+concurrency:
+  group: particle-ratio
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: particle-ratio-v1  # a folder of the private dataset
+
+jobs:
+  measure:
+    name: Measure PM2.5 against PM10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Fetch the stations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
+            --pattern "stations-*-pm2_5.parquet" --pattern "stations-*-pm10.parquet"
+          echo "$(ls inputs | wc -l) station files"
+      - name: Measure
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          FIRST: ${{ inputs.first }}
+          LAST: ${{ inputs.last }}
+        run: |
+          mkdir -p out
+          /usr/bin/time -v -o time.txt /tmp/panache/bin/panache-particle-ratio run \
+            --inputs inputs --first "$FIRST" --last "$LAST" \
+            --scores out/particle-ratio-scores.json --out out/particle-ratio.md
+          grep -E "Elapsed|Maximum resident" time.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the scores, privately
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$RELEASE" out/particle-ratio-scores.json out/particle-ratio.md
