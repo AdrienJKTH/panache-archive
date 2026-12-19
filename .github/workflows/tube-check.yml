@@ -1,0 +1,85 @@
+name: Tube check
+
+# Panache's issue #450 and D172: CAMS's cell, the 1 km maps' NO₂ model and the ~100 m one judged on
+# the measurement register's passive tubes. Panache's backend (`panache-tube-check run`, checked out
+# at the commit asked with the deploy key PANACHE_DEPLOY_KEY) reads the register's tables and the
+# published 1 km model from the private dataset, trains the ~100 m model on the EEA's background and
+# traffic stations (releases downscaling-europe-v1 and fine-europe-*-v1), evaluates each layer at the
+# tubes' points and scores them. Nothing is downloaded from outside this repository and its dataset.
+#
+# The scores are Panache's (D114): the report and its JSON go to the private dataset's folder
+# measurements-v1 only, never to a release, an artifact, the log or the step summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache to run"
+        default: main
+
+concurrency:
+  group: tube-check
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: measurements-v1  # a folder of the private dataset
+
+jobs:
+  score:
+    name: Score the layers on the tubes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Fetch the tubes and the 1 km model
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uv run panache-archive private download --folder "$RELEASE" --pattern "*.parquet" --dir register > /dev/null
+          uv run panache-archive private download --folder "$RELEASE" --pattern "*-quality.json" --dir register > /dev/null
+          uv run panache-archive private download --folder downscaled-europe-v1 \
+            --pattern downscaling-nitrogen_dioxide.lgb.txt --dir models > /dev/null
+      - name: Fetch the stations, the fixed layers and the fine tiles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
+            --pattern "stations-*-nitrogen_dioxide.parquet" --pattern "static-europe-1km.npz"
+          for release in fine-europe-west-v1 fine-europe-east-v1; do
+            gh release download "$release" --repo "$GITHUB_REPOSITORY" --dir fine \
+              --pattern "fine-*.npz"
+          done
+          echo "$(ls fine | wc -l) tiles"
+      - name: Score
+        run: |
+          mkdir -p out
+          /usr/bin/time -v -o time.txt /tmp/panache/bin/panache-tube-check run \
+            --measurements register --inputs inputs --fine fine \
+            --model models/downscaling-nitrogen_dioxide.lgb.txt \
+            --scores out/tube-check-scores.json --out out/tube-check.md
+          grep -E "Elapsed|Maximum resident" time.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the scores, privately
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$RELEASE" out/tube-check-scores.json out/tube-check.md
