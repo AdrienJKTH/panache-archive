@@ -8,7 +8,9 @@ name: Measurement register
 #
 # Sources and licences, read at the source on 2026-12-16:
 # - `xaire`: Barcelona 2018, Zenodo 4925845, CC BY 4.0 (one CSV of ~78 kB);
-# - `luxembourg-2021`: Pacte climat 2021, geoportail.lu's OGC API collection 2400, CC0 (85 points).
+# - `luxembourg-2021`: Pacte climat 2021, geoportail.lu's OGC API collection 2400, CC0 (85 points);
+# - `wuppertal` (read on 2026-12-19): the city's annual NO2 tube means 2008-2025 and stations,
+#   daten.wuppertal.de, CC BY 4.0 (~170 kB zip and a GeoJSON), one campaign a year.
 #
 # `discover` (an input) also asks Zenodo's and data.europa.eu's search APIs for candidate sources
 # in eight languages (`panache-measurements discover`): public catalogues' metadata, so the list is
@@ -25,7 +27,7 @@ on:
         default: main
       sources:
         description: "The sources to collect, a JSON list"
-        default: '["xaire", "luxembourg-2021"]'
+        default: '["xaire", "luxembourg-2021", "wuppertal"]'
       discover:
         description: "Also search the open-data catalogues for candidate sources"
         type: boolean
