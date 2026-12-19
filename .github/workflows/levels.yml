@@ -60,6 +60,7 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
+          set -o pipefail  # a failed build stops here, not at the upload with nothing to send
           [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
           /usr/bin/time -v -o time.txt \
             /tmp/panache/bin/panache-domain-maps levels --out dist --workers 4 \
