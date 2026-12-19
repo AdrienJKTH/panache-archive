@@ -16,6 +16,9 @@ on:
       panache:
         description: "The commit, branch or tag of AdrienJKTH/panache to run"
         default: main
+      campaigns:
+        description: "Campaigns or yearly series to judge, space-separated; empty: all judged"
+        default: ""
 
 concurrency:
   group: tube-check
@@ -72,12 +75,15 @@ jobs:
           done
           echo "$(ls fine | wc -l) tiles"
       - name: Score
+        env:
+          CAMPAIGNS: ${{ inputs.campaigns }}
         run: |
           mkdir -p out
           /usr/bin/time -v -o time.txt /tmp/panache/bin/panache-tube-check run \
             --measurements register --inputs inputs --fine fine \
             --model models/downscaling-nitrogen_dioxide.lgb.txt \
-            --scores out/tube-check-scores.json --out out/tube-check.md
+            --scores out/tube-check-scores.json --out out/tube-check.md \
+            ${CAMPAIGNS:+--campaigns $CAMPAIGNS}
           grep -E "Elapsed|Maximum resident" time.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the scores, privately
         env:
