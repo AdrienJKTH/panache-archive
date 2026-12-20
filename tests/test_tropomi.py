@@ -478,3 +478,73 @@ def test_the_commands_take_a_product_and_months(
     )
 
     assert built == [tropomi.TropomiJob(2022, 7, tropomi.CO)]
+
+
+def broken_month(sizes: dict[int, int]) -> tropomi.Fetch:
+    """A listing of ten orbits on 1 February, each of the size `sizes` gives it (4 bytes else)."""
+    contents = "".join(
+        "<Contents><Key>OFFL/L2__NO2___/2025/02/01/"
+        f"{orbit_name('20250201T104340', '20250201T122511', 39700 + n)}</Key>"
+        f"<Size>{sizes.get(n, 4)}</Size></Contents>"
+        for n in range(10)
+    )
+    body = (
+        '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+        f"{contents}</ListBucketResult>"
+    ).encode()
+    empty = b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></ListBucketResult>'
+    return lambda url: body if url.split("/")[-2] == "01" else empty
+
+
+def read_unless_broken(path: Path) -> tropomi.Pixels:
+    if path.read_bytes() != b"good":
+        raise OSError("NetCDF: Unknown file format")
+    return tropomi.Pixels(np.array([45.76]), np.array([4.86]), np.array([1.0]))
+
+
+def test_an_orbit_broken_in_the_bucket_is_left_out_and_named(tmp_path: Path) -> None:
+    def fetch_file(url: str, destination: Path) -> None:
+        destination.write_bytes(b"" if "_39703_" in url else b"good")
+
+    path = tropomi.build(
+        tropomi.TropomiJob(2025, 2),
+        tmp_path / "out",
+        tmp_path / "work",
+        fetch=broken_month({3: 0}),
+        fetch_file=fetch_file,
+        read=read_unless_broken,
+    )
+
+    with np.load(path) as asset:
+        count = asset["count"]
+        about = json.loads(str(asset["about"]))
+    assert count[0, 157, 298] == 9
+    assert about["orbits"] == 9
+    assert [name.split("_")[-4] for name in about["unreadable"]] == ["39703"]
+
+
+def test_a_download_cut_short_is_not_taken_for_a_broken_file(tmp_path: Path) -> None:
+    def cut_short(_url: str, destination: Path) -> None:
+        destination.write_bytes(b"go")
+
+    with pytest.raises(OSError, match="Unknown file format"):
+        tropomi.build(
+            tropomi.TropomiJob(2025, 2),
+            tmp_path / "out",
+            tmp_path / "work",
+            fetch=broken_month({}),
+            fetch_file=cut_short,
+            read=read_unless_broken,
+        )
+
+
+def test_a_month_with_too_many_broken_orbits_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="10 of 10 orbits are broken"):
+        tropomi.build(
+            tropomi.TropomiJob(2025, 2),
+            tmp_path / "out",
+            tmp_path / "work",
+            fetch=broken_month(dict.fromkeys(range(10), 0)),
+            fetch_file=lambda _url, destination: destination.touch(),
+            read=read_unless_broken,
+        )

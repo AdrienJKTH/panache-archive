@@ -25,6 +25,10 @@ One asset per month and product, `tropomi-<product>-<year>-<month>.npz` of the r
 `tropomi-v1`: `mean` (float32, NaN where no pixel passed) and `count` (uint16), both shaped
 (day, row, column) with rows from the south, and `about` (JSON: unit, grid, QA, files, processor
 versions).
+
+The bucket holds a few orbit files that are empty or cut short. Such a file, downloaded as long as
+the bucket lists it and still unreadable, is left out and named in `about["unreadable"]`; more
+than `MAX_UNREADABLE` of a month's orbits stops the build.
 """
 
 import calendar
@@ -68,6 +72,8 @@ WORKERS: Final = 4
 """Orbits downloaded and read at once: each is up to ~620 MB on the runner's disk."""
 SETTLED_DAYS: Final = 14
 """A month is built once its last day is this old: the offline stream is complete within days."""
+MAX_UNREADABLE: Final = 0.1
+"""The share of a month's orbits that may be broken in the bucket before the month is refused."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +171,8 @@ class Orbit:
     end: datetime
     processor: str
     """The processor's version in the file's name: `020800` is 2.8.0."""
+    size: int = 0
+    """The file's bytes, as the bucket lists them."""
 
     @property
     def url(self) -> str:
@@ -258,7 +266,7 @@ def orbits_of(day: date, fetch: Fetch, product: Product = NO2) -> list[Orbit]:
     """The orbits of `day` that see Europe, by start."""
     prefix = f"{product.stream}/{day:%Y/%m/%d}/"
     found = []
-    for key, _ in parse_listing(fetch(f"{BUCKET}/?list-type=2&prefix={quote(prefix)}")):
+    for key, size in parse_listing(fetch(f"{BUCKET}/?list-type=2&prefix={quote(prefix)}")):
         match = product.orbit_file.fullmatch(key.rpartition("/")[2])
         if match is None:
             continue
@@ -267,6 +275,7 @@ def orbits_of(day: date, fetch: Fetch, product: Product = NO2) -> list[Orbit]:
             start=_instant(match["start"]),
             end=_instant(match["end"]),
             processor=match["processor"],
+            size=size,
         )
         if orbit.sees_europe():
             found.append(orbit)
@@ -332,13 +341,19 @@ def download(url: str, destination: Path) -> None:
 
 def read_one(
     orbit: Orbit, workdir: Path, fetch_file: Download, read: Callable[[Path], Pixels] = read_pixels
-) -> Binned:
-    """One orbit downloaded, binned and deleted."""
+) -> Binned | None:
+    """One orbit downloaded, binned and deleted; `None` where the bucket's own file is broken."""
     path = workdir / orbit.key.rpartition("/")[2]
     try:
         fetch_file(orbit.url, path)
-        with NETCDF_LOCK:
-            pixels = read(path)
+        try:
+            with NETCDF_LOCK:
+                pixels = read(path)
+        except (OSError, RuntimeError) as error:
+            if path.stat().st_size < orbit.size:
+                raise  # the download was cut short, not the bucket's file
+            logger.warning("%s is broken in the bucket: %s", path.name, error)
+            return None
         return bin_pixels(pixels)
     finally:
         path.unlink(missing_ok=True)
@@ -363,10 +378,20 @@ def build(
     workdir.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     binned = [Binned.empty() for _ in days]
+    read_orbits: list[Orbit] = []
+    unreadable: list[str] = []
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         results = pool.map(lambda item: read_one(item[1], workdir, fetch_file, reader), listed)
-        for (day, _), one in zip(listed, results, strict=True):
-            binned[day.day - 1].add(one)
+        for (day, orbit), one in zip(listed, results, strict=True):
+            if one is None:
+                unreadable.append(orbit.key.rpartition("/")[2])
+            else:
+                read_orbits.append(orbit)
+                binned[day.day - 1].add(one)
+    if len(unreadable) > MAX_UNREADABLE * len(listed):
+        raise ValueError(
+            f"{job.asset_name}: {len(unreadable)} of {len(listed)} orbits are broken in the bucket"
+        )
     about = {
         "unit": product.unit,
         "variable": product.variable,
@@ -380,8 +405,9 @@ def build(
         "first_day": first.isoformat(),
         "qa_value_above": product.qa_min,
         "window_utc_hours": WINDOW,
-        "orbits": len(listed),
-        "processors": sorted({orbit.processor for _, orbit in listed}),
+        "orbits": len(read_orbits),
+        "unreadable": unreadable,
+        "processors": sorted({orbit.processor for orbit in read_orbits}),
         "attribution": product.attribution,
     }
     path = out / job.asset_name
