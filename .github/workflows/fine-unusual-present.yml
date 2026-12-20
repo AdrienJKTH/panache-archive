@@ -7,13 +7,13 @@ name: Fine unusual of the present
 # 365 days before the day. Panache's own backend does it (`panache-fine-unusual present`, checked
 # out at the commit asked with the deploy key PANACHE_DEPLOY_KEY): one file a month,
 # `fine-unusual-present-<first>-to-<last>.days`, built again while its days may change, the one
-# it replaces deleted. On schedule, after each pass of Daily 1 km of the present, the months whose
-# days may still change; by hand, the months asked (the catch-up), one job each.
+# it replaces deleted. On schedule, once a day after Daily 1 km of the present's first pass (a
+# month reads ~8 GB of the present's maps for its levels), the months whose days may still change;
+# by hand, the months asked (the catch-up), one job each.
 
 on:
   schedule:
     - cron: "20 15 * * *"
-    - cron: "20 20 * * *"
   workflow_dispatch:
     inputs:
       panache:
