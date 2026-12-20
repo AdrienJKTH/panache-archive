@@ -40,6 +40,7 @@ PRIVATE_RELEASES: Final = frozenset(
         "maps-analysed-v1",
         "cams-europe-stream-v1",
         "seasons-europe-v1",
+        "fine-unusual-v1",
         "innovations-live-v1",
         "sensor-validation-v1",
     }
