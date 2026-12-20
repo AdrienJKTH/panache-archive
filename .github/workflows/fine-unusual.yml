@@ -23,6 +23,9 @@ on:
       pilot:
         description: "Only this band (0 in the south to 11 in the north), measured, not published"
         default: ""
+      node_step:
+        description: "Days between the present's edges kept; 0: the record's codes alone"
+        default: "0"
 
 concurrency:
   group: fine-unusual
@@ -41,6 +44,7 @@ env:
   SCRATCH: scratch/fine-unusual-${{ github.run_id }}
   PANACHE: ${{ inputs.panache }}
   PILOT: ${{ inputs.pilot }}
+  NODE_STEP: ${{ inputs.node_step }}
 
 jobs:
   plan:
@@ -49,6 +53,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       bands: ${{ steps.plan.outputs.bands }}
+      parts: ${{ steps.plan.outputs.parts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -62,6 +67,9 @@ jobs:
             bands=$(jq -nc --argjson n "$BANDS" '[range(0; $n)]')
           fi
           echo "bands=$bands" >> "$GITHUB_OUTPUT"
+          parts=$(jq -nc --arg step "$NODE_STEP" \
+            '[range(2013; 2026) | tostring] + (if $step == "0" then [] else ["edges"] end)')
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
           echo "Bands $bands of $BANDS, Panache at $PANACHE" >> "$GITHUB_STEP_SUMMARY"
       - name: Install the archive's tools
         run: uv sync --locked
@@ -108,7 +116,8 @@ jobs:
           [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
           /usr/bin/time -v -o time.txt \
             /tmp/panache/bin/panache-fine-unusual band --band "${{ matrix.band }}" \
-            --bands "$BANDS" --work "$RUNNER_TEMP/work" --out "band-${{ matrix.band }}"
+            --bands "$BANDS" --work "$RUNNER_TEMP/work" --out "band-${{ matrix.band }}" \
+            --node-step "$NODE_STEP"
       - name: Report the band's time, memory and disk
         if: always()
         run: |
@@ -144,14 +153,14 @@ jobs:
 
   assemble:
     name: Stack ${{ matrix.part }}
-    needs: band
+    needs: [plan, band]
     if: inputs.pilot == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        part: [2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, edges]
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
