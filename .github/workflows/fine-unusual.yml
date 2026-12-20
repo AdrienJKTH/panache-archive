@@ -26,6 +26,10 @@ on:
       node_step:
         description: "Days between the present's edges kept; 0: the record's codes alone"
         default: "0"
+      codes:
+        description: "Build the record's codes; false: the present's edges alone"
+        type: boolean
+        default: true
 
 concurrency:
   group: fine-unusual
@@ -45,6 +49,7 @@ env:
   PANACHE: ${{ inputs.panache }}
   PILOT: ${{ inputs.pilot }}
   NODE_STEP: ${{ inputs.node_step }}
+  CODES: ${{ inputs.codes }}
 
 jobs:
   plan:
@@ -67,8 +72,9 @@ jobs:
             bands=$(jq -nc --argjson n "$BANDS" '[range(0; $n)]')
           fi
           echo "bands=$bands" >> "$GITHUB_OUTPUT"
-          parts=$(jq -nc --arg step "$NODE_STEP" \
-            '[range(2013; 2026) | tostring] + (if $step == "0" then [] else ["edges"] end)')
+          parts=$(jq -nc --arg step "$NODE_STEP" --arg codes "$CODES" \
+            '(if $codes == "false" then [] else [range(2013; 2026) | tostring] end)
+              + (if $step == "0" then [] else ["edges"] end)')
           echo "parts=$parts" >> "$GITHUB_OUTPUT"
           echo "Bands $bands of $BANDS, Panache at $PANACHE" >> "$GITHUB_STEP_SUMMARY"
       - name: Install the archive's tools
@@ -117,7 +123,7 @@ jobs:
           /usr/bin/time -v -o time.txt \
             /tmp/panache/bin/panache-fine-unusual band --band "${{ matrix.band }}" \
             --bands "$BANDS" --work "$RUNNER_TEMP/work" --out "band-${{ matrix.band }}" \
-            --node-step "$NODE_STEP"
+            --node-step "$NODE_STEP" $([[ "$CODES" == false ]] && echo --no-codes)
       - name: Report the band's time, memory and disk
         if: always()
         run: |
