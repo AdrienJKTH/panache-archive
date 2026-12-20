@@ -1,0 +1,121 @@
+name: Particle E1
+
+# Panache's D178 (proposal P13): four variants of the 1 km PM models (today's two models, PM2.5 as a
+# learnt ratio of PM10, the same with monotone constraints, and with nitrate's thermodynamic proxy)
+# judged on stations they never saw, out of country and out of station, 2018-2025. Each scheme's
+# folds run in four shards (`panache-particle-e1 shard`, checked out at the commit asked with the
+# deploy key PANACHE_DEPLOY_KEY), reading the stations and fixed layers of downscaling-europe-v1 and
+# CAMS and ERA5 from cams-europe-v1 and era5-europe-v1 one year at a time; a last job gathers them,
+# scores and applies D178's rule. Nothing is downloaded from outside this repository and its dataset.
+#
+# The predictions and scores are Panache's (D114): they go to the private dataset's folder
+# particle-e1-v1 only, never to a release, an artifact, the log or the step summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache to run"
+        default: main
+
+concurrency:
+  group: particle-e1
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: particle-e1-v1  # a folder of the private dataset
+
+jobs:
+  shard:
+    name: E1, ${{ matrix.scheme }}, shard ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: ["out of country", "out of station"]
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Fetch the stations and the fixed layers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
+            --pattern "stations-*-pm2_5.parquet" --pattern "stations-*-pm10.parquet" \
+            --pattern "static-europe-1km.npz"
+      - name: Hold out the shard's folds
+        env:
+          SCHEME: ${{ matrix.scheme }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p out
+          slug="${SCHEME// /-}"
+          /usr/bin/time -v -o time.txt /tmp/panache/bin/panache-particle-e1 shard \
+            --inputs inputs --scheme "$SCHEME" --shard "$SHARD" \
+            --out "out/e1-${GITHUB_RUN_ID}-${slug}-${SHARD}.npz"
+          grep -E "Elapsed|Maximum resident" time.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the predictions, privately
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$RELEASE" out/*.npz
+
+  score:
+    name: Score E1 and apply D178's rule
+    needs: shard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Fetch this run's shards
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uv run panache-archive private download --folder "$RELEASE" \
+            --pattern "e1-${GITHUB_RUN_ID}-*.npz" --dir shards > /dev/null
+          echo "$(ls shards | wc -l) shards"
+      - name: Score
+        run: |
+          mkdir -p out
+          /tmp/panache/bin/panache-particle-e1 score --shards shards/*.npz \
+            --scores out/particle-e1-scores.json --out out/particle-e1.md
+      - name: Keep the scores, privately
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$RELEASE" out/particle-e1-scores.json out/particle-e1.md
