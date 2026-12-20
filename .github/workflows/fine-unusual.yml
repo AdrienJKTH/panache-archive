@@ -4,10 +4,12 @@ name: Fine unusual
 # fine-unusual-v1: every day of 2013-2025 of every 1 km cell of D79's 18 countries ranked against
 # the same season of its own 1 km record, as the ~11 km map ranks a CAMS cell (PM2.5 and PM10 at
 # the level of their year, ozone's 8-hour maximum on the record), with whether the cell is in an
-# episode. Panache's own backend builds it (`panache-fine-unusual`, checked out at the commit
+# episode, and each cell's edges of every year at a node every week, which the days after the
+# record are ranked on (Fine unusual of the present). Panache's own backend builds it (`panache-fine-unusual`, checked out at the commit
 # asked with the deploy key PANACHE_DEPLOY_KEY) from the private dataset's downscaled-europe-v1, a
 # band of rows a job: each job reads the whole record, one year's file at a time, and keeps its
-# rows. One job a year stacks the bands into `fine-unusual-<year>.days`.
+# rows. One job a year stacks the bands into `fine-unusual-<year>.days`, one more the edges into
+# one `fine-season-...days` an indicator and edge.
 # With `pilot`, only that band is built and measured (`panache-fine-unusual-pilot`: size, time,
 # agreement with the ~11 km map, the present's options): the summary says it, the whole report
 # goes to the private dataset's scratch, and nothing is published.
@@ -141,7 +143,7 @@ jobs:
           "band-${{ matrix.band }}"
 
   assemble:
-    name: Stack ${{ matrix.year }}
+    name: Stack ${{ matrix.part }}
     needs: band
     if: inputs.pilot == ''
     runs-on: ubuntu-24.04
@@ -149,7 +151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        year: [2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+        part: [2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, edges]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -167,21 +169,25 @@ jobs:
           uv pip install --python /tmp/panache/bin/python ./panache/backend
       - name: Install the archive's tools
         run: uv sync --locked
-      - name: Download the year's bands
+      - name: Download the bands' parts
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          PART: ${{ matrix.part }}
         run: |
+          [[ "$PART" == edges ]] && pattern="band-*-fine-season-*.days" || pattern="band-*-$PART.days"
           for band in $(seq 0 $((BANDS - 1))); do
             uv run panache-archive private download --folder "$SCRATCH/band-$band" \
-              --pattern "band-*-${{ matrix.year }}.days" --dir "parts/band-$band"
+              --pattern "$pattern" --dir "parts/band-$band"
             uv run panache-archive private download --folder "$SCRATCH/band-$band" \
               --pattern "band.json" --dir "parts/band-$band"
           done
       - name: Stack them
+        env:
+          PART: ${{ matrix.part }}
         run: |
-          /tmp/panache/bin/panache-fine-unusual assemble parts/band-* --year "${{ matrix.year }}" \
-            --out dist
-          du -h dist/*.days | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$PART" == edges ]] && what=(--edges) || what=(--year "$PART")
+          /tmp/panache/bin/panache-fine-unusual assemble parts/band-* "${what[@]}" --out dist
+          du -ch dist/*.days | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Publish, privately
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
