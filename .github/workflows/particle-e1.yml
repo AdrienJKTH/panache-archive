@@ -1,12 +1,12 @@
 name: Particle E1
 
-# Panache's D178 (proposal P13): four variants of the 1 km PM models (today's two models, PM2.5 as a
+# Panache's D182 (proposal P13): four variants of the 1 km PM models (today's two models, PM2.5 as a
 # learnt ratio of PM10, the same with monotone constraints, and with nitrate's thermodynamic proxy)
 # judged on stations they never saw, out of country and out of station, 2018-2025. Each scheme's
 # folds run in four shards (`panache-particle-e1 shard`, checked out at the commit asked with the
 # deploy key PANACHE_DEPLOY_KEY), reading the stations and fixed layers of downscaling-europe-v1 and
 # CAMS and ERA5 from cams-europe-v1 and era5-europe-v1 one year at a time; a last job gathers them,
-# scores and applies D178's rule. Nothing is downloaded from outside this repository and its dataset.
+# scores and applies D182's rule. Nothing is downloaded from outside this repository and its dataset.
 #
 # The predictions and scores are Panache's (D114): they go to the private dataset's folder
 # particle-e1-v1 only, never to a release, an artifact, the log or the step summary.
@@ -82,7 +82,7 @@ jobs:
         run: uv run panache-archive private upload --folder "$RELEASE" out/*.npz
 
   score:
-    name: Score E1 and apply D178's rule
+    name: Score E1 and apply D182's rule
     needs: shard
     runs-on: ubuntu-24.04
     timeout-minutes: 60
