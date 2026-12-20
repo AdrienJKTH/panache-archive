@@ -1,0 +1,211 @@
+name: Fine unusual
+
+# Builds Panache's *unusual for the season* at 1 km (Panache's D183) into the private dataset's
+# fine-unusual-v1: every day of 2013-2025 of every 1 km cell of D79's 18 countries ranked against
+# the same season of its own 1 km record, as the ~11 km map ranks a CAMS cell (PM2.5 and PM10 at
+# the level of their year, ozone's 8-hour maximum on the record), with whether the cell is in an
+# episode. Panache's own backend builds it (`panache-fine-unusual`, checked out at the commit
+# asked with the deploy key PANACHE_DEPLOY_KEY) from the private dataset's downscaled-europe-v1, a
+# band of rows a job: each job reads the whole record, one year's file at a time, and keeps its
+# rows. One job a year stacks the bands into `fine-unusual-<year>.days`.
+# With `pilot`, only that band is built and measured (`panache-fine-unusual-pilot`: size, time,
+# agreement with the ~11 km map, the present's options): the summary says it, the whole report
+# goes to the private dataset's scratch, and nothing is published.
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache whose backend builds it"
+        default: main
+      pilot:
+        description: "Only this band (0 in the south to 11 in the north), measured, not published"
+        default: ""
+
+concurrency:
+  group: fine-unusual
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: fine-unusual-v1
+  BANDS: 12
+  # The 1 km maps' land cells, every band's together: the pilot scales its band's size by it.
+  TOTAL_CELLS: 7764538
+  # Where the bands wait for the stacking, in the private dataset (never an artifact: a public
+  # repository's artifacts are served to any signed-in user): dropped once stacked.
+  SCRATCH: scratch/fine-unusual-${{ github.run_id }}
+  PANACHE: ${{ inputs.panache }}
+  PILOT: ${{ inputs.pilot }}
+
+jobs:
+  plan:
+    name: Plan the bands
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      bands: ${{ steps.plan.outputs.bands }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Plan
+        id: plan
+        run: |
+          if [[ -n "$PILOT" ]]; then
+            bands=$(jq -nc --argjson band "$PILOT" --argjson n "$BANDS" \
+              'if $band >= 0 and $band < $n then [$band] else error("no band \($band)") end')
+          else
+            bands=$(jq -nc --argjson n "$BANDS" '[range(0; $n)]')
+          fi
+          echo "bands=$bands" >> "$GITHUB_OUTPUT"
+          echo "Bands $bands of $BANDS, Panache at $PANACHE" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: State the private dataset's size
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          used=$(uv run panache-archive private used)
+          echo "Private dataset before: $(awk -v b="$used" 'BEGIN { printf "%.2f GB", b / 1e9 }')" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+  band:
+    name: Band ${{ matrix.band }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        band: ${{ fromJSON(needs.plan.outputs.bands) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Build the band
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+          /usr/bin/time -v -o time.txt \
+            /tmp/panache/bin/panache-fine-unusual band --band "${{ matrix.band }}" \
+            --bands "$BANDS" --work "$RUNNER_TEMP/work" --out "band-${{ matrix.band }}"
+      - name: Report the band's time, memory and disk
+        if: always()
+        run: |
+          {
+            echo "**Band ${{ matrix.band }}**"
+            grep -E "Elapsed|Maximum resident" time.txt || true
+            du -sh "$RUNNER_TEMP/work" "band-${{ matrix.band }}" 2> /dev/null || true
+            df -h "$RUNNER_TEMP" | tail -1
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure the pilot
+        if: inputs.pilot != ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          /tmp/panache/bin/panache-fine-unusual-pilot --work "$RUNNER_TEMP/work" \
+            --parts "band-${{ matrix.band }}" --band "${{ matrix.band }}" --bands "$BANDS" \
+            --total-cells "$TOTAL_CELLS" --out pilot
+          cat pilot/pilot.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the pilot's whole report, in the private dataset
+        if: inputs.pilot != ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: >
+          uv run panache-archive private upload --folder "scratch/fine-unusual-pilot"
+          pilot/pilot.json
+      - name: Keep the band's parts, in the private dataset
+        if: inputs.pilot == ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: >
+          uv run panache-archive private upload --folder "$SCRATCH/band-${{ matrix.band }}"
+          "band-${{ matrix.band }}"
+
+  assemble:
+    name: Stack ${{ matrix.year }}
+    needs: band
+    if: inputs.pilot == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Download the year's bands
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          for band in $(seq 0 $((BANDS - 1))); do
+            uv run panache-archive private download --folder "$SCRATCH/band-$band" \
+              --pattern "band-*-${{ matrix.year }}.days" --dir "parts/band-$band"
+            uv run panache-archive private download --folder "$SCRATCH/band-$band" \
+              --pattern "band.json" --dir "parts/band-$band"
+          done
+      - name: Stack them
+        run: |
+          /tmp/panache/bin/panache-fine-unusual assemble parts/band-* --year "${{ matrix.year }}" \
+            --out dist
+          du -h dist/*.days | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publish, privately
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$RELEASE" dist/*.days
+
+  clean:
+    name: Drop the bands and state the size
+    needs: assemble
+    if: inputs.pilot == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Drop the bands
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private delete --folder "$SCRATCH"
+      - name: State the private dataset's size
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          used=$(uv run panache-archive private used)
+          echo "Private dataset after (dropped files count until Monday's squash):" \
+            "$(awk -v b="$used" 'BEGIN { printf "%.2f GB", b / 1e9 }')" | tee -a "$GITHUB_STEP_SUMMARY"
