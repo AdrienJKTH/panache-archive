@@ -1,0 +1,106 @@
+name: Verdict on held-out data
+
+# Panache's D156, step 2 (its D185): the verdict's thresholds as they are today, scored on the
+# countries and years D185 held out. The map of causes' calls (maps-europe-v1, private, HF_TOKEN)
+# are counted against:
+#
+# - `stations`: the EEA's background stations (downscaling-europe-v1, downscaling-domain-v1),
+#   dust's coarse peaks and NO₂;
+# - `filters`: EBAS's calcium and ions (ebas-v1, ebas-ions-v1);
+# - `columns`: AERONET's dust days (the private extract aeronet-v1);
+# - `smoke`: TROPOMI's CO and UV aerosol index (tropomi-v1), on every land cell.
+#
+# Panache's backend does the work (`panache-verdict-heldout`, checked out at the commit asked with
+# the deploy key PANACHE_DEPLOY_KEY). It downloads nothing new: every input is already in this
+# repository's releases or in the private dataset. What comes out is Panache's (D114), so the
+# counts and the report go to the private dataset's `verdict-heldout-v1`, never to a release, an
+# artifact, the log or the summary. One job: about 32,000 small range requests to CAMS's archive,
+# ~3 GB of TROPOMI months and eight years of the map.
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache whose backend runs the check"
+        default: main
+      parts:
+        description: "The references to count; the report reads every part already counted"
+        default: "filters columns smoke stations"
+
+concurrency:
+  group: verdict-heldout
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  PRIVATE_REFERENCE: aeronet-v1  # a folder of the private dataset
+  PRIVATE_RESULTS: verdict-heldout-v1  # a folder of the private dataset
+
+jobs:
+  score:
+    name: Score today's thresholds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend and the archive's tools
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          uv sync --locked
+      - name: Take the countries, AERONET's days and TROPOMI's months
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARTS: ${{ inputs.parts }}
+        run: |
+          mkdir -p inputs/tropomi
+          gh release download emissions-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
+            --pattern countries.npz
+          uv run panache-archive private download --folder "$PRIVATE_REFERENCE" \
+            --pattern aeronet-daily-v3-l20.parquet --dir inputs
+          if [[ " $PARTS " == *" smoke "* ]]; then
+            gh release download tropomi-v1 --repo "$GITHUB_REPOSITORY" --dir inputs/tropomi \
+              --pattern "tropomi-co-*.npz" --pattern "tropomi-aai-*.npz"
+          fi
+      - name: Count
+        env:
+          PARTS: ${{ inputs.parts }}
+        run: |
+          set -o pipefail
+          for part in $PARTS; do
+            options=()
+            case "$part" in
+              stations|filters) ;;
+              columns) options=(--countries inputs/countries.npz
+                                --aeronet inputs/aeronet-daily-v3-l20.parquet) ;;
+              smoke) options=(--countries inputs/countries.npz --tropomi inputs/tropomi) ;;
+              *) echo "::error::no part named $part"; exit 1 ;;
+            esac
+            start=$SECONDS
+            /tmp/panache/bin/panache-verdict-heldout "$part" --work "$RUNNER_TEMP/work" \
+              --out "out/$part" "${options[@]}" 2>&1 | grep -v "HTTP Request" | tail -n 25
+            uv run panache-archive private upload --folder "$PRIVATE_RESULTS" "out/$part"/*.json
+            echo "$part: $(( (SECONDS - start) / 60 )) min" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Write the report and keep it, privately
+        run: |
+          uv run panache-archive private download --folder "$PRIVATE_RESULTS" \
+            --pattern "cases-*.json" --dir cases
+          /tmp/panache/bin/panache-verdict-heldout report --cases cases \
+            --out out/verdict-heldout.md
+          uv run panache-archive private upload --folder "$PRIVATE_RESULTS" out/verdict-heldout.md
+          echo "Report written from $(ls cases | wc -l) references" >> "$GITHUB_STEP_SUMMARY"
