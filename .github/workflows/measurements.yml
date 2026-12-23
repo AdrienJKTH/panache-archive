@@ -10,7 +10,14 @@ name: Measurement register
 # - `xaire`: Barcelona 2018, Zenodo 4925845, CC BY 4.0 (one CSV of ~78 kB);
 # - `luxembourg-2021`: Pacte climat 2021, geoportail.lu's OGC API collection 2400, CC0 (85 points);
 # - `wuppertal` (read on 2026-12-19): the city's annual NO2 tube means 2008-2025 and stations,
-#   daten.wuppertal.de, CC BY 4.0 (~170 kB zip and a GeoJSON), one campaign a year.
+#   daten.wuppertal.de, CC BY 4.0 (~170 kB zip and a GeoJSON), one campaign a year;
+# - `the-hague-2018`, `the-hague-2021`, `the-hague-2022` (read on 2026-12-24): NO2 diffusion tubes,
+#   Gemeente Den Haag (Buro Blauw), CC BY 4.0, GeoJSON exports of den-haag-opendata.opendatasoft.com
+#   (30-105 tubes, ~100-250 kB each);
+# - `leipzig` (read on 2026-12-24): annual means of the NO2 passive samplers 2021-2023, Stadt
+#   Leipzig, DL-DE BY 2.0, the city's WFS in WGS84 (34 sampler-years, ~30 kB).
+# The sources that are only a mapping in Panache (`research/measurements/mappings/`) are read with
+# `--mapping`; the three first have a hand-written reader as well (`--source`).
 #
 # `discover` (an input) also asks Zenodo's and data.europa.eu's search APIs for candidate sources
 # in eight languages (`panache-measurements discover`): public catalogues' metadata, so the list is
@@ -27,7 +34,7 @@ on:
         default: main
       sources:
         description: "The sources to collect, a JSON list"
-        default: '["xaire", "luxembourg-2021", "wuppertal"]'
+        default: '["xaire", "luxembourg-2021", "wuppertal", "the-hague-2018", "the-hague-2021", "the-hague-2022", "leipzig"]'
       discover:
         description: "Also search the open-data catalogues for candidate sources"
         type: boolean
@@ -77,7 +84,11 @@ jobs:
         run: |
           mkdir -p out
           # The log names the campaign's score: kept off the public log (D114).
-          /tmp/panache/bin/panache-measurements collect --source "$SOURCE" --out out \
+          case "$SOURCE" in
+            xaire|luxembourg-2021|wuppertal) which=(--source "$SOURCE") ;;
+            *) which=(--mapping "panache/backend/src/panache/research/measurements/mappings/$SOURCE.json") ;;
+          esac
+          /tmp/panache/bin/panache-measurements collect "${which[@]}" --out out \
             > collect.log 2>&1 || { grep -v " score " collect.log | tail -n 20; exit 1; }
           # Counts only (log and summary): rows, usable rows, how often each flag was raised.
           for summary in out/*-quality.json; do
