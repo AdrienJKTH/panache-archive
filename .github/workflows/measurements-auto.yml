@@ -8,7 +8,7 @@ name: Measurement register, autonomous collection
 # passes them all is collected into `measurements-v1`, and its mapping kept there
 # (`mapping-<campaign>.json`) and collected again every month; any other goes to the review queue,
 # one issue in AdrienJKTH/panache labelled `waits-for-adrien`. Only licences on Panache's allow-list
-# (CC BY 4.0 and CC0 1.0 so far) pass without review.
+# (`research/measurements/licences.json`) pass without review.
 #
 # Downloads: the candidates' own files, from their producers' servers; Nominatim (OpenStreetMap)
 # is asked for the box of the place each proposal names, a few dozen requests a month at most.
@@ -67,8 +67,11 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           mkdir -p state out
-          uv run panache-archive private download --folder "$RELEASE" --pattern 'known.json' --dir state
-          uv run panache-archive private download --folder "$RELEASE" --pattern 'mapping-*.json' --dir state
+          # Nothing is there on the first run, and no mapping until a source is accepted.
+          uv run panache-archive private download --folder "$RELEASE" --pattern 'known.json' --dir state \
+            --allow-empty
+          uv run panache-archive private download --folder "$RELEASE" --pattern 'mapping-*.json' --dir state \
+            --allow-empty
       - name: Search the catalogues
         run: |
           /tmp/panache/bin/panache-measurements discover --out out > discover.log 2>&1 \
@@ -80,6 +83,7 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           LIMIT: ${{ inputs.limit || '25' }}
         run: |
+          set -o pipefail
           known=()
           [ -f state/known.json ] && known=(--known state/known.json)
           # The log gives counts only: candidates, new, accepted, review, retry, failed tests.
@@ -94,7 +98,8 @@ jobs:
               > collect.log 2>&1 || { grep -v " score " collect.log | tail -n 5; continue; }
             cp "$mapping" out/
           done
-          echo "$(ls out/*.parquet 2>/dev/null | wc -l) campaigns collected" | tee -a "$GITHUB_STEP_SUMMARY"
+          campaigns=(out/*.parquet)
+          echo "${#campaigns[@]} campaigns collected" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Open the review queue's issues
         env:
           GH_TOKEN: ${{ secrets.PANACHE_ISSUES_TOKEN }}
