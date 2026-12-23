@@ -8,7 +8,7 @@ name: Source targets
 # without touching the release; labelling it `pilot-combustion` builds them and runs Panache's
 # combustion experiment on them (`panache-combustion-experiment`, Panache's D87). Dispatched, it
 # builds the release, runs the experiment on the release, or both. With `shares`, it runs Panache's
-# D187 (proposal P14's E1) on the release: the shares of organic aerosol's sources, judged in
+# D190 (proposal P14's E1) on the release: the shares of organic aerosol's sources, judged in
 # countries never seen (`panache-organic-shares`). Its scores are Panache's (D114): they go to the
 # private dataset's folder organic-shares-v1 only, never to an artifact, the log or the summary.
 
@@ -31,7 +31,7 @@ on:
         type: boolean
         default: false
       shares:
-        description: "Run Panache's organic shares experiment on the release (D187, private scores)"
+        description: "Run Panache's organic shares experiment on the release (D190, private scores)"
         type: boolean
         default: false
   pull_request:
