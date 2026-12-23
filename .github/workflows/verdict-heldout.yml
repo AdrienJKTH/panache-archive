@@ -92,7 +92,7 @@ jobs:
             esac
             start=$SECONDS
             /tmp/panache/bin/panache-verdict-heldout "$part" --work "$RUNNER_TEMP/work" \
-              --out "out/$part" "${options[@]}" 2>&1 | grep -v "HTTP Request" | tail -n 25
+              --out "out/$part" "${options[@]}" 2>&1 | sed "/HTTP Request/d" | tail -n 25
             uv run panache-archive private upload --folder "$PRIVATE_RESULTS" "out/$part"/*.json
             echo "$part: $(( (SECONDS - start) / 60 )) min" >> "$GITHUB_STEP_SUMMARY"
           done
