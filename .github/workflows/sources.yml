@@ -7,7 +7,10 @@ name: Source targets
 # `pilot-sources` surveys both records' files and builds the assets as the run's artifacts,
 # without touching the release; labelling it `pilot-combustion` builds them and runs Panache's
 # combustion experiment on them (`panache-combustion-experiment`, Panache's D87). Dispatched, it
-# builds the release, runs the experiment on the release, or both.
+# builds the release, runs the experiment on the release, or both. With `shares`, it runs Panache's
+# D187 (proposal P14's E1) on the release: the shares of organic aerosol's sources, judged in
+# countries never seen (`panache-organic-shares`). Its scores are Panache's (D114): they go to the
+# private dataset's folder organic-shares-v1 only, never to an artifact, the log or the summary.
 
 on:
   workflow_dispatch:
@@ -25,6 +28,10 @@ on:
         default: main
       fine:
         description: "Judge each target with the ~100 m layers too (fine-europe-*-v1, ~1.5 GB)"
+        type: boolean
+        default: false
+      shares:
+        description: "Run Panache's organic shares experiment on the release (D187, private scores)"
         type: boolean
         default: false
   pull_request:
@@ -172,3 +179,52 @@ jobs:
           name: combustion
           path: out/
           retention-days: 14
+
+  shares:
+    name: Organic shares
+    needs: build
+    if: >
+      always()
+      && github.event_name == 'workflow_dispatch' && inputs.shares
+      && needs.build.result != 'failure' && needs.build.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Fetch the targets and the fixed layers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --dir inputs \
+            --pattern "*.parquet"
+          gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir static \
+            --pattern "static-europe-1km.npz"
+      - name: Experiment
+        run: |
+          mkdir -p out
+          /tmp/panache/bin/panache-organic-shares run --inputs inputs \
+            --static static/static-europe-1km.npz \
+            --scores out/organic-shares-scores.json --out out/organic-shares.md
+      - name: Keep the scores, privately
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: >
+          uv run panache-archive private upload --folder organic-shares-v1
+          out/organic-shares-scores.json out/organic-shares.md
