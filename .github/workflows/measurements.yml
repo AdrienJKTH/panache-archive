@@ -21,7 +21,8 @@ name: Measurement register
 #   (2005-2025), Camden (2016-2025), Durham County Council (2015-2019), Leeds (2015), CSVs of
 #   data.yorkopendata.org, opendata.camden.gov.uk and datamillnorth.org (~7 kB-680 kB each).
 # - `hamburg` (read on 2026-12-25): the city's NO2 passive samplers 2015-2018, Behörde für Umwelt und
-#   Energie, DL-DE BY 2.0, ten workbooks of daten.transparenz.hamburg.de (~27 MB in all).
+#   Energie, DL-DE BY 2.0. Nothing is downloaded here: the city's server does not answer GitHub's
+#   runners, so the rows ship with Panache's reader.
 # The sources that are only a mapping in Panache (`research/measurements/mappings/`) are read with
 # `--mapping`; the three first have a hand-written reader as well (`--source`), Hamburg only that.
 #
