@@ -8,7 +8,8 @@ name: Measurement register, autonomous collection
 # passes them all is collected into `measurements-v1`, and its mapping kept there
 # (`mapping-<campaign>.json`) and collected again every month; any other goes to the review queue,
 # one issue in AdrienJKTH/panache labelled `waits-for-adrien`. Only licences on Panache's allow-list
-# (`research/measurements/licences.json`) pass without review.
+# (`research/measurements/licences.json`) pass without review. A source is proposed once, unless the
+# input `again` names it (D195).
 #
 # Downloads: the candidates' own files, from their producers' servers; Nominatim (OpenStreetMap)
 # is asked for the box of the place each proposal names, a few dozen requests a month at most.
@@ -31,6 +32,9 @@ on:
       limit:
         description: "At most this many proposals (the free models' quota)"
         default: "25"
+      again:
+        description: "Sources already seen to propose again: their URLs, separated by spaces"
+        default: ""
 
 concurrency:
   group: measurements
@@ -82,13 +86,15 @@ jobs:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           LIMIT: ${{ inputs.limit || '25' }}
+          AGAIN: ${{ inputs.again }}
         run: |
           set -o pipefail
           known=()
           [ -f state/known.json ] && known=(--known state/known.json)
+          read -ra again <<< "$AGAIN"
           # The log gives counts only: candidates, new, accepted, review, retry, failed tests.
           /tmp/panache/bin/panache-measurements autocollect --candidates out/candidates.csv \
-            "${known[@]}" --out out --limit "$LIMIT" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+            "${known[@]}" --out out --limit "$LIMIT" --again "${again[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Collect the sources accepted in earlier runs
         run: |
           shopt -s nullglob
