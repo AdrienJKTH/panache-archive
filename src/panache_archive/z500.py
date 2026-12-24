@@ -8,6 +8,7 @@ ARCO-ERA5 keeps a whole hour of 37 levels per 80 MB chunk: a year asked to the C
 - **Content**: the geopotential height (m) of 500 hPa, the mean of 00, 06, 12 and 18 UTC, each
   day, on ERA5's values at 1°, from 25° N to 80° N and from 40° W to 60° E: 56 rows by 101
   columns.
+- **Requests**: one a month: a whole year's waited 4 h 24 in the CDS queue, a month's a minute.
 - **Assets**: one per year, `z500-2021.npz`: `height` (day, row, column) in whole metres (int16),
   `lats` (south first), `lons`, `days` (days since 1970-01-01) and `metadata` (JSON). Read with
   `numpy.load`, without pickle.
@@ -88,15 +89,14 @@ def missing(built: set[str], today: date) -> list[int]:
     return [year for year in range(FIRST_YEAR, today.year) if asset_name(year) not in built]
 
 
-def request(year: int, month: int | None = None) -> Request:
-    """The CDS request for one year, or one of its months. Days a month lacks are ignored."""
-    months = range(1, 13) if month is None else [month]
+def request(year: int, month: int) -> Request:
+    """The CDS request for one month. Days the month lacks are ignored."""
     return {
         "product_type": ["reanalysis"],
         "variable": ["geopotential"],
         "pressure_level": [str(LEVEL_HPA)],
         "year": [str(year)],
-        "month": [f"{m:02d}" for m in months],
+        "month": [f"{month:02d}"],
         "day": [f"{d:02d}" for d in range(1, 32)],
         "time": [f"{hour:02d}:00" for hour in HOURS],
         "area": [NORTH, WEST, SOUTH, EAST],
@@ -115,13 +115,21 @@ def download(request: Request, target: Path) -> None:
 def build(
     year: int, out_dir: Path, fetch: Download = download, *, month: int | None = None
 ) -> Path:
-    """Downloads a year (or a month), checks that every hour is there, writes its daily means."""
+    """Downloads a year (or a month), a month at a time, checks that every hour is there, writes
+    the daily means."""
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / asset_name(year, month)
-    raw = path.with_suffix(".nc")
-    fetch(request(year, month), raw)
-    heights = daily(raw, _expected(year, month))
-    raw.unlink()
+    months = []
+    for number in range(1, 13) if month is None else [month]:
+        raw = out_dir / f"{year}-{number:02d}.nc"
+        fetch(request(year, number), raw)
+        months.append(daily(raw, _expected(year, number)))
+        raw.unlink()
+        logger.info("%d-%02d read", year, number)
+    heights = Heights(
+        [day for part in months for day in part.days],
+        np.concatenate([part.values for part in months]),
+    )
     write(path, heights)
     logger.info("%s: %d days, %.1f MB", path.name, len(heights.days), path.stat().st_size / 1e6)
     return path
@@ -195,8 +203,7 @@ def compare(
     return gaps
 
 
-def _expected(year: int, month: int | None) -> list[date]:
-    first = date(year, month or 1, 1)
-    last = month or 12
-    following = date(year + last // 12, last % 12 + 1, 1)
+def _expected(year: int, month: int) -> list[date]:
+    first = date(year, month, 1)
+    following = date(year + month // 12, month % 12 + 1, 1)
     return [first + timedelta(days=n) for n in range((following - first).days)]

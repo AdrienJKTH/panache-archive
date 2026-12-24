@@ -1,7 +1,7 @@
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import netCDF4
@@ -106,6 +106,17 @@ def test_a_wrong_download_is_refused(tmp_path: Path, cds: FakeCds, message: str)
         z500.build(2021, tmp_path, cds, month=2)
 
     assert not list(tmp_path.glob("*.npz"))
+
+
+def test_a_year_is_asked_a_month_at_a_time(tmp_path: Path) -> None:
+    cds = FakeCds()
+
+    path = z500.build(2020, tmp_path, cds)
+
+    assert [asked["month"] for asked in cds.requests] == [[f"{m:02d}"] for m in range(1, 13)]
+    days = z500.read(path).days
+    assert days == [date(2020, 1, 1) + timedelta(days=n) for n in range(366)]
+    assert not list(tmp_path.glob("*.nc"))
 
 
 def test_the_finished_years_not_built_are_missing() -> None:
