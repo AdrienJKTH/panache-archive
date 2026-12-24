@@ -58,8 +58,16 @@ jobs:
           gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
             --pattern "stations-es-pm10.parquet" --pattern "stations-it-pm10.parquet"
           gh release download ebas-metals-v1 --repo "$GITHUB_REPOSITORY" --dir inputs
+      - name: Fetch the station metadata kept
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The EEA's server of the metadata sometimes refuses: the copy the live stations keep
+        # stands in for it.
+        run: gh release download stations-live-v1 --pattern eea-metadata.csv.gz --dir kept
       - name: Build Cyprus's PM10 stations
-        run: uv run panache-archive stations --country CY --pollutant pm10 --out inputs
+        run: >
+          uv run panache-archive stations --country CY --pollutant pm10 --out inputs
+          --metadata-copy kept/eea-metadata.csv.gz
       - name: Compare
         run: |
           mkdir -p out
