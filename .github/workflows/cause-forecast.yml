@@ -1,0 +1,106 @@
+name: Causes called ahead
+
+# Panache's D200 (its #506): the causes called on CAMS's live run, today to J+3, against those
+# called once the day is past, by lead day. Panache's backend does the work
+# (`panache-score-cause-forecast`, checked out at the commit asked with the deploy key
+# PANACHE_DEPLOY_KEY). It reads, and keeps nothing of:
+#
+# - CAMS Europe's runs and daily stream, and GFS's 00 UTC runs, in Open-Meteo's public bucket,
+#   which keeps a run about 95 days (~20 GB in all, over ranges for GFS);
+# - ERA5's months of the year (era5-europe-v1), the stations' ledgers (innovations-live-v1) and
+#   the seasonal edges (seasons-europe-v1), private.
+#
+# What it keeps is Panache's (D114): each day's classes, a small file, and the report go to the
+# private dataset's `cause-forecast-v1`, never to a release, an artifact, the log or the summary.
+# A run already classed there is not read again, so a later dispatch adds the days since.
+
+on:
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache whose backend runs the score"
+        default: main
+      first_day:
+        description: "The first run (default: the oldest the bucket keeps)"
+        default: ""
+      last_day:
+        description: "The last analysed day (default: the ledgers')"
+        default: ""
+
+concurrency:
+  group: cause-forecast
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  LEDGERS: innovations-live-v1  # folders of the private dataset
+  RESULTS: cause-forecast-v1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  score:
+    name: Score the causes called ahead
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend and the archive's tools
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          uv sync --locked
+      - name: Take the countries, the stations' ledgers and the days already classed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p inputs classes
+          gh release download emissions-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
+            --pattern countries.npz
+          uv run panache-archive private download --folder "$LEDGERS" \
+            --pattern 'innovations-*.parquet' --dir ledgers
+          uv run panache-archive private download --folder "$RESULTS" \
+            --pattern '*.npz' --dir classes --allow-empty > /dev/null
+          ls classes | sort > known.txt
+      - name: Class the runs and their days
+        id: collect
+        env:
+          FIRST: ${{ inputs.first_day }}
+          LAST: ${{ inputs.last_day }}
+        run: |
+          options=()
+          if [[ -n "$FIRST" ]]; then options+=(--first-day "$FIRST"); fi
+          if [[ -n "$LAST" ]]; then options+=(--last-day "$LAST"); fi
+          /tmp/panache/bin/panache-score-cause-forecast collect --ledgers ledgers \
+            --countries inputs/countries.npz --out classes --work "$RUNNER_TEMP/work" \
+            "${options[@]}" 2>&1 | sed "/HTTP Request/d"
+      - name: Keep the days classed, privately
+        if: always()
+        run: |
+          mapfile -t added < <(ls classes 2> /dev/null | grep '\.npz$' | grep -v part \
+            | sort | comm -23 - known.txt)
+          if (( ${#added[@]} > 0 )); then
+            uv run panache-archive private upload --folder "$RESULTS" "${added[@]/#/classes/}"
+          fi
+          echo "Days classed by this run: ${#added[@]} files" >> "$GITHUB_STEP_SUMMARY"
+      - name: Write the report and keep it, privately
+        run: |
+          /tmp/panache/bin/panache-score-cause-forecast report --classes classes \
+            --out out/cause-forecast.md
+          uv run panache-archive private upload --folder "$RESULTS" out/cause-forecast.md
