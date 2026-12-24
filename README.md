@@ -120,7 +120,7 @@ gh workflow run era5.yml -f domain=europe -f years=all
 
 ## ERA5's 500 hPa height
 
-The release [`era5-z500-v1`](../../releases/tag/era5-z500-v1) holds the daily height of the 500 hPa surface at 1°, over 25-80° N and 40° W-60° E, one `.npz` a finished year since 2013 (Panache's D200, for its circulation analogues). The [`Z500`](.github/workflows/z500.yml) workflow asks the Climate Data Store for each missing year and compares a day with ARCO-ERA5; labelling a pull request `pilot-z500` tries its code on January 2021. See [`docs/era5-z500-release.md`](docs/era5-z500-release.md).
+The release [`era5-z500-v1`](../../releases/tag/era5-z500-v1) holds the daily height of the 500 hPa surface at 1°, over 25-80° N and 40° W-60° E, one `.npz` a finished year since 2013 (Panache's D203, for its circulation analogues). The [`Z500`](.github/workflows/z500.yml) workflow asks the Climate Data Store for each missing year and compares a day with ARCO-ERA5; labelling a pull request `pilot-z500` tries its code on January 2021. See [`docs/era5-z500-release.md`](docs/era5-z500-release.md).
 
 ## MERRA-2 daily aerosols
 
