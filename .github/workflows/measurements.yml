@@ -20,8 +20,10 @@ name: Measurement register
 #   NO2 diffusion-tube annual means (bias adjusted), each under OGL v3.0 stated at the source: York
 #   (2005-2025), Camden (2016-2025), Durham County Council (2015-2019), Leeds (2015), CSVs of
 #   data.yorkopendata.org, opendata.camden.gov.uk and datamillnorth.org (~7 kB-680 kB each).
+# - `hamburg` (read on 2026-12-25): the city's NO2 passive samplers 2015-2018, Behörde für Umwelt und
+#   Energie, DL-DE BY 2.0, ten workbooks of daten.transparenz.hamburg.de (~27 MB in all).
 # The sources that are only a mapping in Panache (`research/measurements/mappings/`) are read with
-# `--mapping`; the three first have a hand-written reader as well (`--source`).
+# `--mapping`; the three first have a hand-written reader as well (`--source`), Hamburg only that.
 #
 # `discover` (an input) also asks Zenodo's and data.europa.eu's search APIs for candidate sources
 # in eight languages (`panache-measurements discover`): public catalogues' metadata, so the list is
@@ -38,7 +40,7 @@ on:
         default: main
       sources:
         description: "The sources to collect, a JSON list"
-        default: '["xaire", "luxembourg-2021", "wuppertal", "the-hague-2018", "the-hague-2021", "the-hague-2022", "leipzig", "uk-york", "uk-camden", "uk-durham", "uk-leeds"]'
+        default: '["xaire", "luxembourg-2021", "wuppertal", "the-hague-2018", "the-hague-2021", "the-hague-2022", "leipzig", "uk-york", "uk-camden", "uk-durham", "uk-leeds", "hamburg"]'
       discover:
         description: "Also search the open-data catalogues for candidate sources"
         type: boolean
@@ -89,7 +91,7 @@ jobs:
           mkdir -p out
           # The log names the campaign's score: kept off the public log (D114).
           case "$SOURCE" in
-            xaire|luxembourg-2021|wuppertal) which=(--source "$SOURCE") ;;
+            xaire|luxembourg-2021|wuppertal|hamburg) which=(--source "$SOURCE") ;;
             *) which=(--mapping "panache/backend/src/panache/research/measurements/mappings/$SOURCE.json") ;;
           esac
           /tmp/panache/bin/panache-measurements collect "${which[@]}" --out out \
