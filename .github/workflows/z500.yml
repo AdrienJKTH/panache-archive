@@ -3,7 +3,7 @@ run-name: >-
   ${{ github.event_name == 'pull_request' && github.event.pull_request.title || 'Z500' }}
 
 # Builds the archive of ERA5's 500 hPa height for Panache's circulation analogues (Panache's
-# D198): the daily mean at 1° over 25-80° N, 40° W-60° E, asked to the Climate Data Store a year
+# D200): the daily mean at 1° over 25-80° N, 40° W-60° E, asked to the Climate Data Store a year
 # at a time (the key is the secret ADS_KEY: one ECMWF account serves both stores; the dataset's
 # licence must be accepted once on its page) and published to the release era5-z500-v1, a few
 # tens of MB in all. A run builds only the finished years the release lacks, and compares a day of

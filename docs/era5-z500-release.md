@@ -1,4 +1,4 @@
-ERA5's height of the 500 hPa surface over Europe and the North Atlantic's edge, for [Panache](https://github.com/AdrienJKTH/panache)'s circulation analogues (its D198).
+ERA5's height of the 500 hPa surface over Europe and the North Atlantic's edge, for [Panache](https://github.com/AdrienJKTH/panache)'s circulation analogues (its D200).
 
 - **Content**: the geopotential height (m) of 500 hPa, the mean of 00, 06, 12 and 18 UTC, each day.
 - **Grid**: ERA5 at 1°, from 25° N to 80° N and from 40° W to 60° E: 56 rows (south first) by 101 columns.

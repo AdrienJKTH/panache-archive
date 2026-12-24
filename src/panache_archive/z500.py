@@ -1,4 +1,4 @@
-"""ERA5's height of the 500 hPa surface for Panache's circulation analogues (Panache's D198).
+"""ERA5's height of the 500 hPa surface for Panache's circulation analogues (Panache's D200).
 
 The part of an episode that the circulation explains is read from the days whose 500 hPa pattern
 looked like the episode's. Neither the archive nor Open-Meteo's bucket holds that field, and
