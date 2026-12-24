@@ -10,6 +10,12 @@ name: Verdict on held-out data
 # - `columns`: AERONET's dust days (the private extract aeronet-v1);
 # - `smoke`: TROPOMI's CO and UV aerosol index (tropomi-v1), on every land cell.
 #
+# Two more parts search for other thresholds (Panache's D201), each on its own run and against the
+# stations, the filters and AERONET together:
+#
+# - `fit`: every candidate, on the countries and years a threshold may be fitted on;
+# - `yardstick`: the candidates picked there, on the held-out ones, once.
+#
 # Panache's backend does the work (`panache-verdict-heldout`, checked out at the commit asked with
 # the deploy key PANACHE_DEPLOY_KEY). It downloads nothing new: every input is already in this
 # repository's releases or in the private dataset. What comes out is Panache's (D114), so the
@@ -24,7 +30,7 @@ on:
         description: "The commit, branch or tag of AdrienJKTH/panache whose backend runs the check"
         default: main
       parts:
-        description: "The references to count; the report reads every part already counted"
+        description: "The references to count (the report reads every part already counted), or fit, or yardstick"
         default: "filters columns smoke stations"
 
 concurrency:
@@ -41,7 +47,7 @@ env:
 
 jobs:
   score:
-    name: Score today's thresholds
+    name: Score the thresholds
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     steps:
@@ -85,8 +91,8 @@ jobs:
             options=()
             case "$part" in
               stations|filters) ;;
-              columns) options=(--countries inputs/countries.npz
-                                --aeronet inputs/aeronet-daily-v3-l20.parquet) ;;
+              columns|fit|yardstick) options=(--countries inputs/countries.npz
+                                              --aeronet inputs/aeronet-daily-v3-l20.parquet) ;;
               smoke) options=(--countries inputs/countries.npz --tropomi inputs/tropomi) ;;
               *) echo "::error::no part named $part"; exit 1 ;;
             esac
@@ -97,6 +103,7 @@ jobs:
             echo "$part: $(( (SECONDS - start) / 60 )) min" >> "$GITHUB_STEP_SUMMARY"
           done
       - name: Write the report and keep it, privately
+        if: inputs.parts != 'fit' && inputs.parts != 'yardstick'
         run: |
           uv run panache-archive private download --folder "$PRIVATE_RESULTS" \
             --pattern "cases-*.json" --dir cases
