@@ -4,8 +4,8 @@
 `live-compare`, `targets`, `static`, `private`,
 `fine`, `fine-plan`, `space`, `winds-plan`, `winds-build`, `surface-plan`, `surface-build`,
 `surface-pilot`, `emissions-plan`, `emissions-build`, `emissions-pilot`, `edgar-build` and
-`countries`, `tropomi-plan` and `tropomi-build`, as
-the workflows run them."""
+`countries`, `tropomi-plan`, `tropomi-build`, `z500-plan`,
+`z500-build` and `z500-check`, as the workflows run them."""
 
 import argparse
 import asyncio
@@ -47,6 +47,7 @@ from panache_archive import (
     targets,
     tropomi,
     winds,
+    z500,
 )
 from panache_archive.build import ALL_MONTHS, Job, build, read_metadata
 from panache_archive.domain import Domain
@@ -540,6 +541,28 @@ def _winds_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def _z500_plan(args: argparse.Namespace) -> int:
+    built = set(Path(args.built).read_text(encoding="utf-8").split()) if args.built else set()
+    print(" ".join(str(year) for year in z500.missing(built, date.today())))
+    return 0
+
+
+def _z500_build(args: argparse.Namespace) -> int:
+    print(z500.build(args.year, Path(args.out), month=args.month))
+    return 0
+
+
+def _z500_check(args: argparse.Namespace) -> int:
+    path = Path(args.asset)
+    day = date.fromisoformat(args.day) if args.day else z500.read(path).days[14]
+    gaps = z500.compare(path, day)
+    print(
+        f"| {path.name} on {day} against ARCO-ERA5 | largest gap {gaps.max():.2f} m "
+        f"| mean gap {gaps.mean():.2f} m |"
+    )
+    return 0 if gaps.max() <= z500.TOLERANCE_M else 1
+
+
 def _countries(args: argparse.Namespace) -> int:
     path = countries.build(Path(args.raster), Path(args.geojson), Path(args.out))
     print(path)
@@ -755,6 +778,25 @@ def _parser() -> argparse.ArgumentParser:
     winds_building.add_argument("--days", type=int, help="only the month's first days (pilots)")
     winds_building.add_argument("--out", default="dist", help="where the asset is written")
     winds_building.set_defaults(run=_winds_build)
+
+    z500_planning = commands.add_parser("z500-plan", help="print the 500 hPa years not built")
+    z500_planning.add_argument("--built", help="a file listing the assets already built")
+    z500_planning.set_defaults(run=_z500_plan)
+
+    z500_building = commands.add_parser(
+        "z500-build", help="build one year of ERA5's 500 hPa height from the CDS"
+    )
+    z500_building.add_argument("--year", required=True, type=int)
+    z500_building.add_argument("--month", type=int, help="one month only (pilots)")
+    z500_building.add_argument("--out", default="dist", help="where the asset is written")
+    z500_building.set_defaults(run=_z500_build)
+
+    z500_checking = commands.add_parser(
+        "z500-check", help="compare a day of a 500 hPa asset with ARCO-ERA5"
+    )
+    z500_checking.add_argument("asset")
+    z500_checking.add_argument("--day", help="YYYY-MM-DD; the asset's 15th day by default")
+    z500_checking.set_defaults(run=_z500_check)
 
     edgar_building = commands.add_parser(
         "edgar-build", help="build EDGAR's PM2.5 by sector over the winds' box, a file a year"
