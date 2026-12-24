@@ -16,6 +16,10 @@ name: Measurement register
 #   (30-105 tubes, ~100-250 kB each);
 # - `leipzig` (read on 2026-12-24): annual means of the NO2 passive samplers 2021-2023, Stadt
 #   Leipzig, DL-DE BY 2.0, the city's WFS in WGS84 (34 sampler-years, ~30 kB).
+# - `uk-york`, `uk-camden`, `uk-durham`, `uk-leeds` (read on 2026-12-24, issue #448): UK councils'
+#   NO2 diffusion-tube annual means (bias adjusted), each under OGL v3.0 stated at the source: York
+#   (2005-2025), Camden (2016-2025), Durham County Council (2015-2019), Leeds (2015), CSVs of
+#   data.yorkopendata.org, opendata.camden.gov.uk and datamillnorth.org (~7 kB-680 kB each).
 # The sources that are only a mapping in Panache (`research/measurements/mappings/`) are read with
 # `--mapping`; the three first have a hand-written reader as well (`--source`).
 #
@@ -34,7 +38,7 @@ on:
         default: main
       sources:
         description: "The sources to collect, a JSON list"
-        default: '["xaire", "luxembourg-2021", "wuppertal", "the-hague-2018", "the-hague-2021", "the-hague-2022", "leipzig"]'
+        default: '["xaire", "luxembourg-2021", "wuppertal", "the-hague-2018", "the-hague-2021", "the-hague-2022", "leipzig", "uk-york", "uk-camden", "uk-durham", "uk-leeds"]'
       discover:
         description: "Also search the open-data catalogues for candidate sources"
         type: boolean
