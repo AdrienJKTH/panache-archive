@@ -201,15 +201,15 @@ class Store:
         """One hour as (field, row, column) int16."""
         fields = []
         for variable, scale in zip(WINDS, (WIND_SCALE, WIND_SCALE, OMEGA_SCALE), strict=True):
-            values = self._chunk(fetch, f"{variable}/{hour}.0.0.0")[self.levels]
+            values = self.chunk(fetch, f"{variable}/{hour}.0.0.0")[self.levels]
             fields.append(_quantised(values[:, self.rows][:, :, self.columns], scale, 0.0))
-        surface = self._chunk(fetch, f"{SURFACE}/{hour}.0.0")
+        surface = self.chunk(fetch, f"{SURFACE}/{hour}.0.0")
         fields.append(
             _quantised(surface[:, self.rows][:, :, self.columns], PRESSURE_SCALE, PRESSURE_OFFSET)
         )
         return np.concatenate(fields)
 
-    def _chunk(self, fetch: Fetch, key: str) -> NDArray[np.float32]:
+    def chunk(self, fetch: Fetch, key: str) -> NDArray[np.float32]:
         raw = self.codec.decode(fetch(f"{self.url}/{key}"))
         return np.frombuffer(raw, dtype="<f4").reshape(-1, *self.grid)
 

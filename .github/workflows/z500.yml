@@ -1,0 +1,102 @@
+name: Z500
+run-name: >-
+  ${{ github.event_name == 'pull_request' && github.event.pull_request.title || 'Z500' }}
+
+# Builds the archive of ERA5's 500 hPa height for Panache's circulation analogues (Panache's
+# D200): the daily mean at 1° over 25-80° N, 40° W-60° E, asked to the Climate Data Store a year
+# at a time (the key is the secret ADS_KEY: one ECMWF account serves both stores; the dataset's
+# licence must be accepted once on its page) and published to the release era5-z500-v1, a few
+# tens of MB in all. A run builds only the finished years the release lacks, and compares a day of
+# the last one built with ARCO-ERA5, a second copy of ERA5.
+# Labelling a pull request `pilot-z500` tries its code on January 2021 first.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: z500-${{ github.event_name == 'pull_request' && github.ref || 'build' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: era5-z500-v1
+  CDSAPI_URL: https://cds.climate.copernicus.eu/api
+
+jobs:
+  build:
+    name: Build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: Make sure the release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release view "$RELEASE" > /dev/null 2>&1
+          || gh release create "$RELEASE" --title "ERA5 500 hPa height, daily"
+          --notes-file docs/era5-z500-release.md
+      - name: Build and publish each missing year
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CDSAPI_KEY: ${{ secrets.ADS_KEY }}
+        run: |
+          set -euo pipefail
+          gh release view "$RELEASE" --json assets --jq '.assets[].name' > built.txt
+          last=
+          for year in $(uv run panache-archive z500-plan --built built.txt); do
+            start=$SECONDS
+            last=$(uv run panache-archive z500-build --year "$year" --out dist | tail -1)
+            gh release upload "$RELEASE" "$last" --clobber
+            echo "| $(basename "$last") | $(du -k "$last" | cut -f1) kB |" \
+              "$((SECONDS - start)) s |" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          if [ -n "$last" ]; then
+            uv run panache-archive z500-check "$last" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  pilot:
+    name: Pilot, January 2021
+    if: github.event_name == 'pull_request' && github.event.label.name == 'pilot-z500'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: Build January 2021
+        env:
+          CDSAPI_KEY: ${{ secrets.ADS_KEY }}
+        run: |
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+          /usr/bin/time -f "%e %M" -o took.txt uv run panache-archive z500-build \
+            --year 2021 --month 1 --out dist
+          read -r seconds kilobytes < took.txt
+          echo "| z500-2021-01.npz | $(du -k dist/z500-2021-01.npz | cut -f1) kB |" \
+            "${seconds} s | $((kilobytes / 1024)) MB |" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check against ARCO-ERA5
+        run: |
+          set -o pipefail
+          uv run panache-archive z500-check dist/z500-2021-01.npz | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the asset
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pilot-z500
+          path: dist/
+          if-no-files-found: ignore
