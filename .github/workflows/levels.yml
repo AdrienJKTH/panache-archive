@@ -1,8 +1,9 @@
 name: Levels
 
 # Builds each cell's level on the days after the archive (Panache's D162) into the private
-# levels-europe-v1: PM2.5 and PM10, the median of the 365 days before each day (at least 180), from
-# the archive's last year (cams-europe-v1) and the year under way (cams-europe-stream-v1), up to
+# levels-europe-v1: PM2.5, PM10 and, for the causes of CAMS's run (Panache's D200), NO2, CO,
+# secondary inorganics and ozone, their last weeks alone: the median of the 365 days before each day
+# (at least 180), from the archive's last year (cams-europe-v1) and the year under way (cams-europe-stream-v1), up to
 # 21 days past the stream's last day, for the whole domain at once. Panache's map of the present
 # (the Live maps and Analysed workflows) and its Here, today divide each day by it before classing
 # it against the edges of the ratios (Seasons). Panache's own backend builds them
