@@ -1,0 +1,126 @@
+name: Track record
+
+# Panache's D211: each morning's calls frozen, then graded by the stations. Panache's backend does
+# the work (`panache-track-record`, checked out with the deploy key PANACHE_DEPLOY_KEY). Each start:
+#
+# 1. freezes the causes called on the last CAMS runs, today to J+3, with the time. The run comes
+#    out about 11:35 UTC and a call counts only if it was frozen before its day began, so three
+#    starts a day make up for a late cron or a late run. A start with nothing new takes a minute;
+#    a run takes ~20, most of it the levels of the year.
+# 2. grades the days the EEA's stations have measured since the last start.
+# 3. writes the report again when either brought something.
+#
+# It reads CAMS's and GFS's runs in Open-Meteo's public bucket, the stations of
+# `downscaling-europe-v1` and `downscaling-domain-v1`, and Panache's private ledgers
+# (`innovations-live-v1`) and replayed runs (`cause-forecast-v1`). What it writes is Panache's
+# (D114): the calls, the grades and the report go to the private dataset's `track-record-v1`,
+# never to a release, an artifact, the log or the summary. A call already there is never replaced.
+
+on:
+  schedule:
+    - cron: "10 12 * * *"
+    - cron: "25 15 * * *"
+    - cron: "50 18 * * *"
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache whose backend runs"
+        default: main
+
+concurrency:
+  group: track-record
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  GH_TOKEN: ${{ github.token }}
+  LEDGERS: innovations-live-v1  # folders of the private dataset
+  REPLAYED: cause-forecast-v1
+  RESULTS: track-record-v1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  record:
+    name: Freeze, grade, report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache || 'main' }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend and the archive's tools
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          uv sync --locked
+      - name: Take what is kept
+        id: kept
+        run: |
+          mkdir -p inputs calls signs
+          gh release download emissions-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
+            --pattern countries.npz
+          uv run panache-archive private download --folder "$RESULTS" \
+            --pattern 'calls-*.npz' --dir calls --allow-empty > /dev/null
+          uv run panache-archive private download --folder "$RESULTS" \
+            --pattern 'signs-*.npz' --dir signs --allow-empty > /dev/null
+          ls calls | sort > calls.txt
+          ls signs | sort > signs.txt
+      - name: Freeze the last runs' calls
+        run: |
+          /tmp/panache/bin/panache-track-record freeze --countries inputs/countries.npz \
+            --out calls --work "$RUNNER_TEMP/work" 2>&1 | sed "/HTTP Request/d"
+      - name: Keep the calls, privately
+        # Before the grades: a failure there must not cost a day's calls.
+        if: always() && steps.kept.outcome == 'success'
+        run: |
+          mapfile -t added < <(ls calls | grep '\.npz$' | sort | comm -23 - calls.txt)
+          if (( ${#added[@]} > 0 )); then
+            uv run panache-archive private upload --folder "$RESULTS" "${added[@]/#/calls/}"
+          fi
+          echo "Runs frozen: ${added[*]:-none}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Grade the days measured
+        run: |
+          mkdir -p ledgers history/europe history/domain
+          uv run panache-archive private download --folder "$LEDGERS" \
+            --pattern 'innovations-*.parquet' --dir ledgers
+          for pollutant in pm2_5 pm10 nitrogen_dioxide ozone; do
+            gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" \
+              --dir history/europe --pattern "stations-*-$pollutant.parquet"
+            gh release download downscaling-domain-v1 --repo "$GITHUB_REPOSITORY" \
+              --dir history/domain --pattern "stations-*-$pollutant.parquet"
+          done
+          /tmp/panache/bin/panache-track-record grade --ledgers ledgers \
+            --history history/europe history/domain --out signs
+      - name: Keep the grades, privately
+        id: grades
+        run: |
+          mapfile -t added < <(ls signs | grep '\.npz$' | sort | comm -23 - signs.txt)
+          if (( ${#added[@]} > 0 )); then
+            uv run panache-archive private upload --folder "$RESULTS" "${added[@]/#/signs/}"
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Days graded: ${#added[@]}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Write the report and keep it, privately
+        if: steps.grades.outputs.new == 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir -p replayed
+          uv run panache-archive private download --folder "$REPLAYED" \
+            --pattern 'run-*.npz' --dir replayed > /dev/null
+          /tmp/panache/bin/panache-track-record report --frozen calls --replayed replayed \
+            --signs signs --out out/track-record.md
+          uv run panache-archive private upload --folder "$RESULTS" out/track-record.md
