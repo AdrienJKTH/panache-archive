@@ -1,8 +1,9 @@
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import netCDF4
 import numcodecs
@@ -23,16 +24,14 @@ def height(moment: datetime, lats: NDArray[np.float64], lons: NDArray[np.float64
 
 
 @dataclass
-class FakeCds:
-    """Answers CDS requests with netCDF files laid out as the CDS writes them."""
+class Writer:
+    """Writes netCDF files laid out as the CDS writes them."""
 
     hours_cut: int = 0
     add: float = 0.0
     lons: NDArray[np.float64] = field(default_factory=lambda: z500.BOX.lons)
-    requests: list[z500.Request] = field(default_factory=list)
 
     def __call__(self, request: z500.Request, target: Path) -> None:
-        self.requests.append(request)
         moments = []
         for year in request["year"]:  # type: ignore[attr-defined]
             for month in request["month"]:  # type: ignore[attr-defined]
@@ -61,14 +60,58 @@ class FakeCds:
             z[:] = values[:, None] * z500.GRAVITY
 
 
+@dataclass
+class FakeCds:
+    """A store whose requests end after `waits` looks, with the file a `Writer` writes."""
+
+    writer: Writer = field(default_factory=Writer)
+    waits: int = 0
+    ends: dict[str, str] = field(default_factory=dict)
+    """By its first year, a request that ends otherwise than well."""
+    known: list[z500.Job] = field(default_factory=list)
+    sent: list[z500.Request] = field(default_factory=list)
+    requests: dict[str, z500.Request] = field(default_factory=dict)
+    looks: dict[str, int] = field(default_factory=dict)
+
+    def jobs(self) -> list[z500.Job]:
+        self.requests.update({job.id: job.request for job in self.known})
+        return self.known
+
+    def submit(self, request: z500.Request) -> str:
+        self.sent.append(request)
+        job = f"job-{len(self.sent)}"
+        self.requests[job] = request
+        return job
+
+    def status(self, job: str) -> str:
+        self.looks[job] = self.looks.get(job, 0) + 1
+        if self.looks[job] <= self.waits:
+            return "accepted" if self.looks[job] == 1 else "running"
+        return self.ends.get(self.requests[job]["year"][0], "successful")  # type: ignore[index]
+
+    def fetch(self, job: str, target: Path) -> None:
+        self.writer(self.requests[job], target)
+
+    def why(self, job: str) -> str:
+        return f"{job} said no"
+
+
+def built(out: Path, cds: FakeCds, *years: int, month: int | None = None) -> list[Path]:
+    return list(z500.build(years, out, cds, month=month, sleep=lambda _: None))
+
+
+def february(*years: int) -> z500.Request:
+    return z500.request(years, 2)
+
+
 def test_a_month_is_the_daily_means_south_first(tmp_path: Path) -> None:
     cds = FakeCds()
 
-    path = z500.build(2021, tmp_path, cds, month=2)
+    (path,) = built(tmp_path, cds, 2021, month=2)
 
     assert path.name == "z500-2021-02.npz"
     assert not list(tmp_path.glob("*.nc"))
-    (asked,) = cds.requests
+    (asked,) = cds.sent
     assert asked["area"] == [80, -40, 25, 60]
     assert asked["pressure_level"] == ["500"]
     with np.load(path) as asset:
@@ -85,44 +128,162 @@ def test_a_month_is_the_daily_means_south_first(tmp_path: Path) -> None:
     assert heights.days[-1] == date(2021, 2, 28)
 
 
-@pytest.mark.parametrize(("month", "days"), [(None, 365), (12, 31)])
-def test_a_year_and_december_hold_their_days(tmp_path: Path, month: int | None, days: int) -> None:
-    path = z500.build(2021, tmp_path, FakeCds(), month=month)
+@pytest.mark.parametrize(("year", "month", "days"), [(2020, None, 366), (2021, 12, 31)])
+def test_a_year_and_december_hold_their_days(
+    tmp_path: Path, year: int, month: int | None, days: int
+) -> None:
+    (path,) = built(tmp_path, FakeCds(), year, month=month)
 
     assert len(z500.read(path).days) == days
 
 
+def test_years_are_asked_three_at_a_time_each_after_the_one_before(tmp_path: Path) -> None:
+    cds = FakeCds(waits=2)
+    waited: list[tuple[int, float]] = []
+    years = [2019, 2020, 2021, 2022]
+
+    paths = list(
+        z500.build(years, tmp_path, cds, month=2, sleep=lambda s: waited.append((len(cds.sent), s)))
+    )
+
+    assert [path.name for path in paths] == [f"z500-{year}-02.npz" for year in years]
+    assert cds.sent == [february(2019, 2020, 2021), february(2022)]
+    assert waited == [(1, z500.POLL_SECONDS)] * 2 + [(2, z500.POLL_SECONDS)] * 2
+    assert [len(z500.read(path).days) for path in paths] == [28, 29, 28, 28]
+    assert z500.read(paths[1]).days[0] == date(2020, 2, 1)
+    with np.load(paths[1]) as asset:
+        assert asset["height"][-1, 0, 0] == round(6000 - 20 + 29 + 1.5)
+    assert not list(tmp_path.glob("*.nc"))
+
+
+def test_a_request_already_made_is_taken_up_and_a_done_one_first(tmp_path: Path) -> None:
+    cds = FakeCds(
+        known=[
+            z500.Job("waiting", "accepted", february(2021)),
+            z500.Job("done", "successful", february(2021)),
+            z500.Job("another", "successful", february(2019)),
+        ]
+    )
+
+    built(tmp_path, cds, 2021, month=2)
+
+    assert cds.sent == []
+    assert list(cds.looks) == ["done"]
+
+
+def test_a_request_still_waiting_at_the_end_is_left_for_a_later_run(tmp_path: Path) -> None:
+    cds = FakeCds(waits=10)
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    paths = list(
+        z500.build([2021], tmp_path, cds, month=2, within=150, sleep=sleep, clock=lambda: now[0])
+    )
+
+    assert paths == []
+    assert now[0] == 180  # three waits of a minute, then past the 150 s
+    assert len(cds.sent) == 1
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_refused_request_stops_the_run_with_the_store_s_reason(tmp_path: Path) -> None:
+    cds = FakeCds(ends={"2022": "rejected"})
+
+    with pytest.raises(RuntimeError, match=r"2022-2022 \(rejected\): job-2 said no"):
+        built(tmp_path, cds, 2019, 2020, 2021, 2022, month=2)
+
+    assert len(list(tmp_path.glob("*.npz"))) == 3
+
+
 @pytest.mark.parametrize(
-    ("cds", "message"),
+    ("writer", "message"),
     [
-        (FakeCds(hours_cut=1), "does not hold"),
-        (FakeCds(lons=z500.BOX.lons + 0.5), "grid"),
-        (FakeCds(add=5000.0), "impossible"),
-        (FakeCds(add=np.nan), "missing"),
+        (Writer(hours_cut=1), "does not hold"),
+        (Writer(lons=z500.BOX.lons + 0.5), "grid"),
+        (Writer(add=5000.0), "impossible"),
+        (Writer(add=np.nan), "missing"),
     ],
 )
-def test_a_wrong_download_is_refused(tmp_path: Path, cds: FakeCds, message: str) -> None:
+def test_a_wrong_download_is_refused(tmp_path: Path, writer: Writer, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        z500.build(2021, tmp_path, cds, month=2)
+        built(tmp_path, FakeCds(writer), 2021, month=2)
 
     assert not list(tmp_path.glob("*.npz"))
 
 
-def test_a_year_is_asked_a_month_at_a_time(tmp_path: Path) -> None:
-    cds = FakeCds()
-
-    path = z500.build(2020, tmp_path, cds)
-
-    assert [asked["month"] for asked in cds.requests] == [[f"{m:02d}"] for m in range(1, 13)]
-    days = z500.read(path).days
-    assert days == [date(2020, 1, 1) + timedelta(days=n) for n in range(366)]
-    assert not list(tmp_path.glob("*.nc"))
-
-
 def test_the_finished_years_not_built_are_missing() -> None:
-    built = {f"z500-{year}.npz" for year in range(2013, 2024)}
+    names = {f"z500-{year}.npz" for year in range(2013, 2024)}
 
-    assert z500.missing(built, date(2026, 12, 24)) == [2024, 2025]
+    assert z500.missing(names, date(2026, 12, 24)) == [2024, 2025]
+
+
+@dataclass
+class FakeRemote:
+    json: dict[str, object]
+    saved: list[str] = field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        return str(self.json["status"])
+
+    def download(self, target: str) -> None:
+        self.saved.append(target)
+
+    def get_results(self) -> object:
+        if self.status != "successful":
+            raise RuntimeError("too many queued requests")
+        return object()
+
+
+class FakeClient:
+    """The parts of the store's client that `Cds` calls."""
+
+    def __init__(self) -> None:
+        answers = [("a", z500.DATASET), ("b", "reanalysis-era5-single-levels")]
+        self.remotes = {
+            job: FakeRemote(
+                {
+                    "jobID": job,
+                    "status": "successful",
+                    "processID": dataset,
+                    "metadata": {"request": {"ids": {"year": ["2021"]}}},
+                }
+            )
+            for job, dataset in answers
+        }
+        self.asked: list[object] = []
+
+    def get_jobs(self, **options: object) -> SimpleNamespace:
+        self.asked.append(options)
+        return SimpleNamespace(request_ids=list(self.remotes))
+
+    def get_remote(self, job: str) -> FakeRemote:
+        return self.remotes[job]
+
+    def submit(self, dataset: str, request: z500.Request) -> SimpleNamespace:
+        self.asked.append((dataset, request))
+        return SimpleNamespace(request_id="c")
+
+
+def test_the_store_lists_sends_and_fetches_this_dataset_s_requests(tmp_path: Path) -> None:
+    client = FakeClient()
+    cds = z500.Cds(client)
+
+    assert cds.jobs() == [z500.Job("a", "successful", {"year": ["2021"]})]
+    assert cds.submit({"year": ["2022"]}) == "c"
+    assert cds.status("a") == "successful"
+    cds.fetch("a", tmp_path / "a.nc")
+
+    assert client.remotes["a"].saved == [str(tmp_path / "a.nc")]
+    assert cds.why("a") == "no reason given"
+    client.remotes["a"].json["status"] = "rejected"
+    assert cds.why("a") == "too many queued requests"
+    assert client.asked == [
+        {"limit": 100, "sortby": "-created", "status": ["accepted", "running", "successful"]},
+        (z500.DATASET, {"year": ["2022"]}),
+    ]
 
 
 def arco(day: date, add: float = 0.0) -> Callable[[str], bytes]:
@@ -154,7 +315,7 @@ def arco(day: date, add: float = 0.0) -> Callable[[str], bytes]:
 
 
 def test_an_asset_agrees_with_arco_era5(tmp_path: Path) -> None:
-    path = z500.build(2021, tmp_path, FakeCds(), month=2)
+    (path,) = built(tmp_path, FakeCds(), 2021, month=2)
     day = date(2021, 2, 15)
 
     gaps = z500.compare(path, day, arco(day), URL)
@@ -167,15 +328,14 @@ def test_an_asset_agrees_with_arco_era5(tmp_path: Path) -> None:
 def test_the_commands_plan_build_and_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(z500, "download", FakeCds())
-    monkeypatch.setattr(z500.build, "__defaults__", (FakeCds(),))
-    built = tmp_path / "built.txt"
-    built.write_text("z500-2013.npz\n", encoding="utf-8")
+    monkeypatch.setattr(z500, "Cds", FakeCds)
+    listed = tmp_path / "built.txt"
+    listed.write_text("z500-2013.npz\n", encoding="utf-8")
 
-    assert cli.main(["z500-plan", "--built", str(built)]) == 0
+    assert cli.main(["z500-plan", "--built", str(listed)]) == 0
     assert capsys.readouterr().out.split()[0] == "2014"
 
-    assert cli.main(["z500-build", "--year", "2021", "--month", "2", "--out", str(tmp_path)]) == 0
+    assert cli.main(["z500-build", "--years", "2021", "--month", "2", "--out", str(tmp_path)]) == 0
     path = tmp_path / "z500-2021-02.npz"
     assert capsys.readouterr().out.strip() == str(path)
 
