@@ -11,8 +11,8 @@ name: Fine unusual
 # rows. One job a year stacks the bands into `fine-unusual-<year>.days`, one more the edges into
 # one `fine-season-...days` an indicator and edge.
 # With `pilot`, only that band is built and measured (`panache-fine-unusual-pilot`: size, time,
-# agreement with the ~11 km map, the present's options): the summary says it, the whole report
-# goes to the private dataset's scratch, and nothing is published.
+# agreement with the ~11 km map, the present's options): the report goes to the private dataset's
+# scratch, never to the log or the summary (Panache's D114), and nothing is published.
 
 on:
   workflow_dispatch:
@@ -141,14 +141,14 @@ jobs:
           /tmp/panache/bin/panache-fine-unusual-pilot --work "$RUNNER_TEMP/work" \
             --parts "band-${{ matrix.band }}" --band "${{ matrix.band }}" --bands "$BANDS" \
             --total-cells "$TOTAL_CELLS" --out pilot
-          cat pilot/pilot.md >> "$GITHUB_STEP_SUMMARY"
+          echo "Measured; the report is in the private dataset." >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the pilot's whole report, in the private dataset
         if: inputs.pilot != ''
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: >
           uv run panache-archive private upload --folder "scratch/fine-unusual-pilot"
-          pilot/pilot.json
+          pilot/pilot.json pilot/pilot.md
       - name: Keep the band's parts, in the private dataset
         if: inputs.pilot == ''
         env:
