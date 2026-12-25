@@ -4,7 +4,8 @@ run-name: >-
 
 # Builds the archive of ERA5's 500 hPa height for Panache's circulation analogues (Panache's
 # D203): the daily mean at 1° over 25-80° N, 40° W-60° E, asked to the Climate Data Store a year
-# at a time (the key is the secret ADS_KEY: one ECMWF account serves both stores; the dataset's
+# a request, all at once: each waits hours in the store's queue, and a run started again takes
+# them up where they are (the key is the secret ADS_KEY: one ECMWF account serves both stores; the dataset's
 # licence must be accepted once on its page) and published to the release era5-z500-v1, a few
 # tens of MB in all. A run builds only the finished years the release lacks, and compares a day of
 # the last one built with ARCO-ERA5, a second copy of ERA5.
@@ -31,7 +32,7 @@ jobs:
     name: Build
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 340
+    timeout-minutes: 355
     permissions:
       contents: write
     steps:
@@ -55,17 +56,19 @@ jobs:
         run: |
           set -euo pipefail
           gh release view "$RELEASE" --json assets --jq '.assets[].name' > built.txt
-          last=
-          for year in $(uv run panache-archive z500-plan --built built.txt); do
-            start=$SECONDS
-            last=$(uv run panache-archive z500-build --year "$year" --out dist | tail -1)
-            gh release upload "$RELEASE" "$last" --clobber
-            echo "| $(basename "$last") | $(du -k "$last" | cut -f1) kB |" \
-              "$((SECONDS - start)) s |" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
-          if [ -n "$last" ]; then
-            uv run panache-archive z500-check "$last" | tee -a "$GITHUB_STEP_SUMMARY"
+          years=$(uv run panache-archive z500-plan --built built.txt)
+          if [ -z "$years" ]; then
+            echo "Every finished year is built." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          # $years is left unquoted: one argument a year.
+          uv run panache-archive z500-build --years $years --out dist | while read -r path; do
+            gh release upload "$RELEASE" "$path" --clobber
+            echo "| $(basename "$path") | $(du -k "$path" | cut -f1) kB |" \
+              "$((SECONDS / 60)) min |" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "$path" > last.txt
+          done
+          uv run panache-archive z500-check "$(cat last.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
 
   pilot:
     name: Pilot, January 2021
@@ -85,7 +88,7 @@ jobs:
         run: |
           [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
           /usr/bin/time -f "%e %M" -o took.txt uv run panache-archive z500-build \
-            --year 2021 --month 1 --out dist
+            --years 2021 --month 1 --out dist
           read -r seconds kilobytes < took.txt
           echo "| z500-2021-01.npz | $(du -k dist/z500-2021-01.npz | cut -f1) kB |" \
             "${seconds} s | $((kilobytes / 1024)) MB |" | tee -a "$GITHUB_STEP_SUMMARY"
