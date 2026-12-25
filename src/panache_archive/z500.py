@@ -8,9 +8,10 @@ ARCO-ERA5 keeps a whole hour of 37 levels per 80 MB chunk: a year asked to the C
 - **Content**: the geopotential height (m) of 500 hPa, the mean of 00, 06, 12 and 18 UTC, each
   day, on ERA5's values at 1°, from 25° N to 80° N and from 40° W to 60° E: 56 rows by 101
   columns.
-- **Requests**: one a year, all sent at once. The CDS runs a hundred of this dataset's requests
-  at a time for all its users (2,442 were waiting on 24 December 2026): a request waits some 4 h
-  and runs in 3 min, whatever its size. It waits on the CDS's side: a later run takes it up.
+- **Requests**: three years each, one at a time. The CDS caps a request's cost at 60,000 (a year
+  of this one costs 17,520) and refused a second one while one waited (December 2026, its queue
+  for this dataset holding 2,442 requests): a request waits hours and runs in minutes. It waits
+  on the CDS's side, so a later run takes it up.
 - **Assets**: one per year, `z500-2021.npz`: `height` (day, row, column) in whole metres (int16),
   `lats` (south first), `lons`, `days` (days since 1970-01-01) and `metadata` (JSON). Read with
   `numpy.load`, without pickle.
@@ -69,6 +70,8 @@ PENDING: Final = ("accepted", "running")
 """The states of a request that has not ended: waiting in the queue, or running."""
 DONE: Final = "successful"
 POLL_SECONDS: Final = 60.0
+MOST_YEARS: Final = 3
+"""Years in a request: its cost must stay under the CDS's 60,000."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +95,10 @@ class Store(Protocol):
     def status(self, job: str, /) -> str: ...
 
     def fetch(self, job: str, target: Path, /) -> None: ...
+
+    def why(self, job: str, /) -> str:
+        """What the CDS says of a request that did not succeed."""
+        ...
 
 
 class Cds:
@@ -120,6 +127,13 @@ class Cds:
     def fetch(self, job: str, target: Path) -> None:
         self._client.get_remote(job).download(str(target))
 
+    def why(self, job: str) -> str:
+        try:
+            self._client.get_remote(job).get_results()
+        except Exception as error:  # the client raises the CDS's reason
+            return str(error)
+        return "no reason given"
+
 
 @dataclass(frozen=True, slots=True)
 class Heights:
@@ -140,14 +154,14 @@ def missing(built: set[str], today: date) -> list[int]:
     return [year for year in range(FIRST_YEAR, today.year) if asset_name(year) not in built]
 
 
-def request(year: int, month: int | None = None) -> Request:
-    """The CDS request for one year, or one of its months. Days a month lacks are ignored."""
+def request(years: Sequence[int], month: int | None = None) -> Request:
+    """The CDS request for some years, or one month of each. Days a month lacks are ignored."""
     months = range(1, 13) if month is None else [month]
     return {
         "product_type": ["reanalysis"],
         "variable": ["geopotential"],
         "pressure_level": [str(LEVEL_HPA)],
-        "year": [str(year)],
+        "year": [str(year) for year in years],
         "month": [f"{m:02d}" for m in months],
         "day": [f"{d:02d}" for d in range(1, 32)],
         "time": [f"{hour:02d}:00" for hour in HOURS],
@@ -164,42 +178,40 @@ def build(
     store: Store,
     *,
     month: int | None = None,
+    within: float | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> Iterator[Path]:
-    """Asks for every year at once (or one month of each), taking up the requests already made,
-    then writes each asset as its request ends, checked to hold every hour."""
+    """Asks for the years (or one month of each) a few at a time, one request after the other,
+    and writes each year's asset, checked to hold every hour. A request already made is taken up.
+    After `within` seconds, a request still in the queue is left there for a later run."""
     out_dir.mkdir(parents=True, exist_ok=True)
     known = sorted(store.jobs(), key=lambda job: job.status != DONE)
-    waiting: dict[int, str] = {}
-    for year in years:
-        wanted = request(year, month)
+    started = clock()
+    for first in range(0, len(years), MOST_YEARS):
+        group = years[first : first + MOST_YEARS]
+        wanted = request(group, month)
         found = next((job.id for job in known if job.request == wanted), None)
-        waiting[year] = found or store.submit(wanted)
-        logger.info("%d: request %s %s", year, waiting[year], "taken up" if found else "sent")
-    failed = []
-    while waiting:
-        for year, job in list(waiting.items()):
-            status = store.status(job)
-            if status in PENDING:
-                continue
-            del waiting[year]
-            if status != DONE:
-                failed.append(f"{year} ({status})")
-                continue
-            path = out_dir / asset_name(year, month)
-            raw = path.with_suffix(".nc")
-            store.fetch(job, raw)
-            heights = daily(raw, _expected(year, month))
-            raw.unlink()
-            write(path, heights)
-            logger.info(
-                "%s: %d days, %.1f MB", path.name, len(heights.days), path.stat().st_size / 1e6
-            )
-            yield path
-        if waiting:
+        job = found or store.submit(wanted)
+        asked = f"{group[0]}-{group[-1]}"
+        logger.info("%s: request %s %s", asked, job, "taken up" if found else "sent")
+        while (status := store.status(job)) in PENDING:
+            if within is not None and clock() - started >= within:
+                logger.info("%s: still %s, left in the queue for a later run", asked, status)
+                return
             sleep(POLL_SECONDS)
-    if failed:
-        raise RuntimeError(f"the Climate Data Store did not answer for {', '.join(failed)}")
+        if status != DONE:
+            raise RuntimeError(f"the CDS did not answer for {asked} ({status}): {store.why(job)}")
+        raw = out_dir / f"z500-{asked}.nc"
+        store.fetch(job, raw)
+        heights = daily(raw, [day for year in group for day in _expected(year, month)])
+        raw.unlink()
+        for year in group:
+            chosen = [index for index, day in enumerate(heights.days) if day.year == year]
+            path = out_dir / asset_name(year, month)
+            write(path, Heights([heights.days[i] for i in chosen], heights.values[chosen]))
+            logger.info("%s: %d days, %.1f MB", path.name, len(chosen), path.stat().st_size / 1e6)
+            yield path
 
 
 def daily(netcdf: Path, days: Sequence[date]) -> Heights:

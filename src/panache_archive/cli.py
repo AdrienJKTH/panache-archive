@@ -548,7 +548,9 @@ def _z500_plan(args: argparse.Namespace) -> int:
 
 
 def _z500_build(args: argparse.Namespace) -> int:
-    for path in z500.build(args.years, Path(args.out), z500.Cds(), month=args.month):
+    within = None if args.within is None else 60 * args.within
+    paths = z500.build(args.years, Path(args.out), z500.Cds(), month=args.month, within=within)
+    for path in paths:
         print(path, flush=True)  # the workflow publishes each year as it comes
     return 0
 
@@ -788,6 +790,9 @@ def _parser() -> argparse.ArgumentParser:
         "z500-build", help="build years of ERA5's 500 hPa height from the CDS"
     )
     z500_building.add_argument("--years", required=True, type=int, nargs="+")
+    z500_building.add_argument(
+        "--within", type=float, help="minutes after which a waiting request is left to a later run"
+    )
     z500_building.add_argument("--month", type=int, help="one month only (pilots)")
     z500_building.add_argument("--out", default="dist", help="where the asset is written")
     z500_building.set_defaults(run=_z500_build)
