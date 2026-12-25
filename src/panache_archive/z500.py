@@ -8,7 +8,9 @@ ARCO-ERA5 keeps a whole hour of 37 levels per 80 MB chunk: a year asked to the C
 - **Content**: the geopotential height (m) of 500 hPa, the mean of 00, 06, 12 and 18 UTC, each
   day, on ERA5's values at 1°, from 25° N to 80° N and from 40° W to 60° E: 56 rows by 101
   columns.
-- **Requests**: one a month: a whole year's waited 4 h 24 in the CDS queue, a month's a minute.
+- **Requests**: one a year, all sent at once. The CDS runs a hundred of this dataset's requests
+  at a time for all its users (2,442 were waiting on 24 December 2026): a request waits some 4 h
+  and runs in 3 min, whatever its size. It waits on the CDS's side: a later run takes it up.
 - **Assets**: one per year, `z500-2021.npz`: `height` (day, row, column) in whole metres (int16),
   `lats` (south first), `lons`, `days` (days since 1970-01-01) and `metadata` (JSON). Read with
   `numpy.load`, without pickle.
@@ -19,11 +21,12 @@ Data: Hersbach et al. (2020), ERA5, doi:10.1002/qj.3803, hourly data on pressure
 
 import json
 import logging
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Final, Protocol
+from typing import Any, Final, Protocol
 
 import cdsapi
 import netCDF4
@@ -62,12 +65,60 @@ TOLERANCE_M: Final = 3.0
 """The largest gap to ARCO-ERA5 allowed at any point: it keeps the same reanalysis at 0.25°."""
 FIRST_YEAR: Final = 2013
 EPOCH: Final = date(1970, 1, 1)
+PENDING: Final = ("accepted", "running")
+"""The states of a request that has not ended: waiting in the queue, or running."""
+DONE: Final = "successful"
+POLL_SECONDS: Final = 60.0
 
 
-class Download(Protocol):
-    """Fetches the answer to a CDS request into `target`."""
+@dataclass(frozen=True, slots=True)
+class Job:
+    """One of the account's requests to the CDS."""
 
-    def __call__(self, request: Request, target: Path, /) -> None: ...
+    id: str
+    status: str
+    request: Request
+
+
+class Store(Protocol):
+    """The CDS account's requests: they wait in its queue whether or not anyone waits for them."""
+
+    def jobs(self) -> Sequence[Job]:
+        """The requests for this dataset that wait, run or are done."""
+        ...
+
+    def submit(self, request: Request, /) -> str: ...
+
+    def status(self, job: str, /) -> str: ...
+
+    def fetch(self, job: str, target: Path, /) -> None: ...
+
+
+class Cds:
+    """The Climate Data Store, with the key of `CDSAPI_URL` and `CDSAPI_KEY`, or of
+    `~/.cdsapirc`."""
+
+    def __init__(self, client: Any = None) -> None:
+        # cdsapi's client leaves requests on the server when the process ends.
+        self._client = client or cdsapi.Client(quiet=True, progress=False).client
+
+    def jobs(self) -> Sequence[Job]:
+        listed = self._client.get_jobs(limit=100, sortby="-created", status=[*PENDING, DONE])
+        answers = [self._client.get_remote(job).json for job in listed.request_ids]
+        return [
+            Job(answer["jobID"], answer["status"], answer["metadata"]["request"]["ids"])
+            for answer in answers
+            if answer["processID"] == DATASET
+        ]
+
+    def submit(self, request: Request) -> str:
+        return str(self._client.submit(DATASET, dict(request)).request_id)
+
+    def status(self, job: str) -> str:
+        return str(self._client.get_remote(job).status)
+
+    def fetch(self, job: str, target: Path) -> None:
+        self._client.get_remote(job).download(str(target))
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,14 +140,15 @@ def missing(built: set[str], today: date) -> list[int]:
     return [year for year in range(FIRST_YEAR, today.year) if asset_name(year) not in built]
 
 
-def request(year: int, month: int) -> Request:
-    """The CDS request for one month. Days the month lacks are ignored."""
+def request(year: int, month: int | None = None) -> Request:
+    """The CDS request for one year, or one of its months. Days a month lacks are ignored."""
+    months = range(1, 13) if month is None else [month]
     return {
         "product_type": ["reanalysis"],
         "variable": ["geopotential"],
         "pressure_level": [str(LEVEL_HPA)],
         "year": [str(year)],
-        "month": [f"{month:02d}"],
+        "month": [f"{m:02d}" for m in months],
         "day": [f"{d:02d}" for d in range(1, 32)],
         "time": [f"{hour:02d}:00" for hour in HOURS],
         "area": [NORTH, WEST, SOUTH, EAST],
@@ -106,33 +158,48 @@ def request(year: int, month: int) -> Request:
     }
 
 
-def download(request: Request, target: Path) -> None:
-    """Fetch with the key of `CDSAPI_URL` and `CDSAPI_KEY`, or of `~/.cdsapirc`."""
-    client = cdsapi.Client(quiet=True, progress=False)
-    client.retrieve(DATASET, dict(request), str(target))
-
-
 def build(
-    year: int, out_dir: Path, fetch: Download = download, *, month: int | None = None
-) -> Path:
-    """Downloads a year (or a month), a month at a time, checks that every hour is there, writes
-    the daily means."""
+    years: Sequence[int],
+    out_dir: Path,
+    store: Store,
+    *,
+    month: int | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Iterator[Path]:
+    """Asks for every year at once (or one month of each), taking up the requests already made,
+    then writes each asset as its request ends, checked to hold every hour."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / asset_name(year, month)
-    months = []
-    for number in range(1, 13) if month is None else [month]:
-        raw = out_dir / f"{year}-{number:02d}.nc"
-        fetch(request(year, number), raw)
-        months.append(daily(raw, _expected(year, number)))
-        raw.unlink()
-        logger.info("%d-%02d read", year, number)
-    heights = Heights(
-        [day for part in months for day in part.days],
-        np.concatenate([part.values for part in months]),
-    )
-    write(path, heights)
-    logger.info("%s: %d days, %.1f MB", path.name, len(heights.days), path.stat().st_size / 1e6)
-    return path
+    known = sorted(store.jobs(), key=lambda job: job.status != DONE)
+    waiting: dict[int, str] = {}
+    for year in years:
+        wanted = request(year, month)
+        found = next((job.id for job in known if job.request == wanted), None)
+        waiting[year] = found or store.submit(wanted)
+        logger.info("%d: request %s %s", year, waiting[year], "taken up" if found else "sent")
+    failed = []
+    while waiting:
+        for year, job in list(waiting.items()):
+            status = store.status(job)
+            if status in PENDING:
+                continue
+            del waiting[year]
+            if status != DONE:
+                failed.append(f"{year} ({status})")
+                continue
+            path = out_dir / asset_name(year, month)
+            raw = path.with_suffix(".nc")
+            store.fetch(job, raw)
+            heights = daily(raw, _expected(year, month))
+            raw.unlink()
+            write(path, heights)
+            logger.info(
+                "%s: %d days, %.1f MB", path.name, len(heights.days), path.stat().st_size / 1e6
+            )
+            yield path
+        if waiting:
+            sleep(POLL_SECONDS)
+    if failed:
+        raise RuntimeError(f"the Climate Data Store did not answer for {', '.join(failed)}")
 
 
 def daily(netcdf: Path, days: Sequence[date]) -> Heights:
@@ -203,7 +270,8 @@ def compare(
     return gaps
 
 
-def _expected(year: int, month: int) -> list[date]:
-    first = date(year, month, 1)
-    following = date(year + month // 12, month % 12 + 1, 1)
+def _expected(year: int, month: int | None) -> list[date]:
+    first = date(year, month or 1, 1)
+    last = month or 12
+    following = date(year + last // 12, last % 12 + 1, 1)
     return [first + timedelta(days=n) for n in range((following - first).days)]
