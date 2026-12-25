@@ -11,7 +11,9 @@ name: Causes called ahead
 #   the seasonal edges (seasons-europe-v1), private.
 #
 # What it keeps is Panache's (D114): each day's classes, a small file, and the report go to the
-# private dataset's `cause-forecast-v1`, never to a release, an artifact, the log or the summary.
+# private dataset's `cause-forecast-v3`, never to a release, an artifact, the log or the summary.
+# The folder has the number of the rules that classed it (Panache's `CAUSES_VERSION`), as classes of
+# two rules must not be mixed: 3 is D210's gate for dust, and `cause-forecast-v1` holds the gate before.
 # A run already classed there is not read again, so a later dispatch adds the days since.
 
 on:
@@ -37,7 +39,7 @@ permissions:
 env:
   HF_TOKEN: ${{ secrets.HF_TOKEN }}
   LEDGERS: innovations-live-v1  # folders of the private dataset
-  RESULTS: cause-forecast-v1
+  RESULTS: cause-forecast-v3
 
 defaults:
   run:
