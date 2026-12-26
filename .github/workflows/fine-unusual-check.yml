@@ -14,8 +14,18 @@ name: Fine unusual check
 # (innovations-live-v1), the present's 1 km models and maps (downscaled-live-v1), and CAMS's
 # stream and IFS from Open-Meteo's public bucket on AWS.
 #
-# The scores are what Panache learns (its D114): they go to the private dataset's folder
-# scratch/fine-unusual-check, never to a release, an artifact, the log or the summary.
+# With `days: hindcast` (Panache's D237), the present's 1 km model is trained again without each
+# quarter of 2024-2025 in turn and replays it at the same stations, a job a pollutant
+# (`panache-fine-unusual-hindcast`): how its days spread beside the record's, which no day it
+# learnt from can say.
+#
+# With `days: remedies` (Panache's D237), the values two such runs kept are read again, a few
+# minutes: why the present's high days are missed (`panache-fine-unusual-spread`) and what each
+# remedy gives back (`panache-fine-unusual-remedies`).
+#
+# The scores, and the values they come from, are what Panache learns (its D114): they go to the
+# private dataset's folder scratch/fine-unusual-check, never to a release, an artifact, the log or
+# the summary.
 
 on:
   workflow_dispatch:
@@ -24,10 +34,16 @@ on:
         description: "The commit, branch or tag of AdrienJKTH/panache whose backend checks it"
         default: main
       days:
-        description: "The days checked: the record's, or the present's (from March 2026)"
+        description: "The days checked: the record's, the present's (from March 2026), or 2024-2025 replayed"
         type: choice
-        options: [record, present]
+        options: [record, present, hindcast, remedies]
         default: record
+      present_run:
+        description: "remedies: the id of the `present` run whose values are read"
+        default: ""
+      hindcast_run:
+        description: "remedies: the id of the `hindcast` run whose values are read"
+        default: ""
 
 permissions:
   contents: read
@@ -141,4 +157,112 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: >
           uv run panache-archive private upload --folder "$REPORTS"
-          report/present-stations.json report/present-stations.md
+          report/present-stations.json report/present-stations.md report/present-stations.npz
+
+  hindcast:
+    name: Replay 2024-2025, ${{ matrix.pollutant }}
+    if: inputs.days == 'hindcast'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        pollutant: [pm2_5, pm10, ozone]
+    env:
+      POLLUTANT: ${{ matrix.pollutant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Fetch the stations, their ledgers and the fixed layers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          gh release download downscaling-domain-v1 --repo "$GITHUB_REPOSITORY" --dir domain \
+            --pattern static-domain-1km.npz --pattern "stations-*-$POLLUTANT.parquet"
+          for pollutant in pm2_5 pm10 ozone; do
+            gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir stations \
+              --pattern "stations-*-$pollutant.parquet"
+            uv run panache-archive private download --folder innovations-live-v1 \
+              --pattern "innovations-$pollutant.parquet" --dir ledgers
+          done
+      - name: Replay
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+          /usr/bin/time -v -o time.txt /tmp/panache/bin/panache-fine-unusual-hindcast \
+            --pollutant "$POLLUTANT" --stations stations --domain domain --ledgers ledgers \
+            --out report
+          {
+            echo "Replayed; the values are in the private dataset's $REPORTS."
+            grep -E "Elapsed|Maximum resident" time.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the values, in the private dataset
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$REPORTS" report/*
+
+  remedies:
+    name: Score the remedies
+    if: inputs.days == 'remedies'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PRESENT_RUN: ${{ inputs.present_run }}
+      HINDCAST_RUN: ${{ inputs.hindcast_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Fetch the two runs' values
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          [[ "$PRESENT_RUN" =~ ^[0-9]+$ && "$HINDCAST_RUN" =~ ^[0-9]+$ ]]
+          uv run panache-archive private download --pattern present-stations.npz --dir values \
+            --folder "scratch/fine-unusual-check/$PRESENT_RUN"
+          uv run panache-archive private download --pattern "hindcast-*.npz" --dir values \
+            --folder "scratch/fine-unusual-check/$HINDCAST_RUN"
+      - name: Score
+        run: |
+          /tmp/panache/bin/panache-fine-unusual-spread --present values/present-stations.npz \
+            --hindcasts values --out report/spread.json
+          /tmp/panache/bin/panache-fine-unusual-remedies --present values/present-stations.npz \
+            --hindcasts values --out report
+          echo "Scored; the scores are in the private dataset's $REPORTS." >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the scores, in the private dataset
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$REPORTS" report/*
