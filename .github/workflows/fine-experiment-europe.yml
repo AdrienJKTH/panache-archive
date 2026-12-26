@@ -61,8 +61,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           POLLUTANT: ${{ inputs.pollutant }}
         run: |
-          gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
-            --pattern "stations-*-$POLLUTANT.parquet" --pattern "static-europe-1km.npz"
+          scripts/fetch-release.sh downscaling-europe-v1 \
+            "^(stations-.*-$POLLUTANT\.parquet|static-europe-1km\.npz)$" inputs
           for release in fine-europe-west-v1 fine-europe-east-v1; do
             scripts/fetch-release.sh "$release" '^fine-.*\.npz$' fine
           done
