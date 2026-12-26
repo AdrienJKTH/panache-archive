@@ -282,6 +282,60 @@ def compare(
     return gaps
 
 
+@dataclass(frozen=True, slots=True)
+class Verified:
+    """What one asset of the release holds, and what is wrong with it."""
+
+    year: int
+    days: int
+    low: float
+    high: float
+    step: float
+    """The largest mean change from one day to the next, m over the whole grid."""
+    problems: Sequence[str]
+
+
+def verify(paths: Sequence[Path]) -> list[Verified]:
+    """Checks the yearly assets of a release, in the order of their years: the layout, every day
+    of each year, plausible values, no day repeated, no year missing, and no jump from a year to
+    the next larger than the largest within them."""
+    found: list[Verified] = []
+    last_day: FloatArray | None = None
+    for path in sorted(paths):
+        year = int(path.stem.removeprefix("z500-"))
+        with np.load(path) as asset:
+            raw = asset["height"]
+            days = [EPOCH + timedelta(days=int(day)) for day in asset["days"]]
+            grid = np.array_equal(asset["lats"], BOX.lats) and np.array_equal(
+                asset["lons"], BOX.lons
+            )
+        values = raw.astype(np.float64)
+        problems = []
+        if raw.dtype != np.int16 or raw.shape[1:] != (BOX.rows, BOX.columns) or not grid:
+            problems.append("not the layout or the grid")
+        if days != _expected(year, None):
+            problems.append("days missing or out of order")
+        low, high = float(values.min()), float(values.max())
+        if low < PLAUSIBLE[0] or high > PLAUSIBLE[1]:
+            problems.append("impossible heights")
+        steps = np.abs(np.diff(values, axis=0)).mean(axis=(1, 2))
+        if steps.min() == 0:
+            problems.append("a day repeated")
+        step = float(steps.max())
+        if found:
+            if year != found[-1].year + 1:
+                problems.append("a year missing before it")
+            elif last_day is not None and np.abs(values[0] - last_day).mean() > max(
+                step, found[-1].step
+            ):
+                problems.append("a jump from the year before")
+        elif year != FIRST_YEAR:
+            problems.append(f"the release does not start in {FIRST_YEAR}")
+        found.append(Verified(year, len(days), low, high, step, problems))
+        last_day = values[-1]
+    return found
+
+
 def _expected(year: int, month: int | None) -> list[date]:
     first = date(year, month or 1, 1)
     last = month or 12

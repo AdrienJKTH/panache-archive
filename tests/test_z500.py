@@ -350,3 +350,49 @@ def test_the_commands_plan_build_and_check(
     assert cli.main(["z500-check", str(path), "--day", "2021-02-02"]) == 1
     assert asked == [date(2021, 2, 15), date(2021, 2, 2)]
     assert "largest gap 1.00 m" in capsys.readouterr().out
+
+
+def test_a_whole_release_is_verified_and_its_faults_named(tmp_path: Path) -> None:
+    paths = built(tmp_path, FakeCds(), 2013, 2014)
+
+    assert [found.problems for found in z500.verify(paths)] == [[], []]
+    first, second = z500.verify(paths)
+    assert (first.year, first.days, second.year) == (2013, 365, 2014)
+
+    heights = z500.read(paths[1])
+    heights.values[3] = heights.values[2]
+    heights.values[0] += 500
+    heights.values[5, 0, 0] = 9000
+    z500.write(paths[1], z500.Heights(heights.days[:-1], heights.values[:-1]))
+
+    assert z500.verify(paths)[1].problems == [
+        "days missing or out of order",
+        "impossible heights",
+        "a day repeated",
+    ]
+    assert z500.verify(paths[1:])[0].problems[-1] == "the release does not start in 2013"
+
+
+def test_a_year_missing_and_a_jump_between_years_are_named(tmp_path: Path) -> None:
+    paths = built(tmp_path, FakeCds(), 2013, 2015)
+    assert z500.verify(paths)[1].problems == ["a year missing before it"]
+
+    paths = built(tmp_path, FakeCds(), 2013, 2014)
+    heights = z500.read(paths[1])
+    z500.write(paths[1], z500.Heights(heights.days, heights.values + 100))
+
+    assert z500.verify(paths)[1].problems == ["a jump from the year before"]
+
+
+def test_the_verify_command_fails_on_a_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = [str(path) for path in built(tmp_path, FakeCds(), 2013, 2014)]
+    gap = [1.0]
+    monkeypatch.setattr(z500, "compare", lambda _path, _day: np.full((2, 2), gap[0]))
+
+    assert cli.main(["z500-verify", *paths]) == 0
+    assert "| 2014 | 365 |" in capsys.readouterr().out
+    gap[0] = 10.0
+    assert cli.main(["z500-verify", *paths]) == 1
+    assert "far from ARCO-ERA5" in capsys.readouterr().out
