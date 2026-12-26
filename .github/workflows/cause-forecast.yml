@@ -19,7 +19,7 @@ name: Causes called ahead
 #
 # Each month (Panache's D234), so that every season is scored: the month before, once ERA5's own is
 # out (the 7th or so, `ERA5`), as the later calls weigh its weather. The second start makes up for a
-# first one missed or failed; with nothing new it takes ~20 minutes. A month is ~1 h 20.
+# first one missed or failed; with nothing new it takes ~15 minutes. A month should take a little over an hour.
 
 on:
   schedule:
