@@ -64,8 +64,7 @@ jobs:
           gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs \
             --pattern "stations-*-$POLLUTANT.parquet" --pattern "static-europe-1km.npz"
           for release in fine-europe-west-v1 fine-europe-east-v1; do
-            gh release download "$release" --repo "$GITHUB_REPOSITORY" --dir fine \
-              --pattern "fine-*.npz"
+            scripts/fetch-release.sh "$release" '^fine-.*\.npz$' fine
           done
           echo "$(ls fine | wc -l) tiles"
           df -h / | tail -1
