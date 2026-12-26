@@ -166,6 +166,22 @@ def test_sync_in_line_commits_nothing(tmp_path: Path) -> None:
     assert hub.commits == []
 
 
+def test_a_release_without_assets_never_empties_the_mirror(tmp_path: Path) -> None:
+    hub = FakeHub(RELEASE, git_blob_id(CARD))
+
+    with pytest.raises(ValueError, match="holds 3: nothing is deleted"):
+        mirror.sync(hub, [], CARD, tmp_path, _download)
+
+    assert hub.commits == []
+
+
+def test_a_new_folder_of_a_release_still_empty_is_left_alone(tmp_path: Path) -> None:
+    hub = FakeHub([], git_blob_id(CARD))
+
+    assert mirror.sync(hub, [], CARD, tmp_path, _download).empty
+    assert hub.commits == []
+
+
 def test_a_download_cut_short_is_never_committed(tmp_path: Path) -> None:
     def cut(asset: Asset, target: Path) -> None:
         target.write_bytes(CONTENTS[asset.name][:-1])

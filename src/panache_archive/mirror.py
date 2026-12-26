@@ -144,8 +144,15 @@ def sync(
     download: Download,
     folder: str = FOLDER,
 ) -> Plan:
-    """Bring the mirror's `folder` in line with `release`, and its card; returns what was done."""
+    """Bring the mirror's `folder` in line with `release`, and its card; returns what was done.
+    A release without any asset never empties a folder that holds some: it is a list GitHub did
+    not give, not a release that dropped everything (on 2026-12-26 it emptied the whole mirror)."""
     mirrored, card_blob = hub.files(folder)
+    if mirrored and not release:
+        raise ValueError(
+            f"the release lists no asset and the mirror's {folder} holds {len(mirrored)}: "
+            "nothing is deleted"
+        )
     todo = plan(release, mirrored, card, card_blob)
     workdir.mkdir(parents=True, exist_ok=True)
     todo = replace(todo, upload=_changed(todo.upload, mirrored, workdir, download))
