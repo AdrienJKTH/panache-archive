@@ -12,11 +12,19 @@ name: Causes called ahead
 #
 # What it keeps is Panache's (D114): each day's classes, a small file, and the report go to the
 # private dataset's `cause-forecast-v3`, never to a release, an artifact, the log or the summary.
-# The folder has the number of the rules that classed it (Panache's `CAUSES_VERSION`), as classes of
-# two rules must not be mixed: 3 is D210's gate for dust, and `cause-forecast-v1` holds the gate before.
-# A run already classed there is not read again, so a later dispatch adds the days since.
+# The folder has the number of the rules that class (Panache's `CAUSES_VERSION`, read from its
+# backend), as classes of two rules must not be mixed: 3 is D210's gate for dust, and
+# `cause-forecast-v1` holds the gate before. Rules that change start a folder with the ~95 days the
+# bucket still holds. A run already classed there is not read again, so each start adds the days since.
+#
+# Each month (Panache's D234), so that every season is scored: the month before, once ERA5's own is
+# out (the 7th or so, `ERA5`), as the later calls weigh its weather. The second start makes up for a
+# first one missed or failed; with nothing new it takes ~20 minutes. A month is ~1 h 20.
 
 on:
+  schedule:
+    - cron: "20 3 12 * *"
+    - cron: "20 3 20 * *"
   workflow_dispatch:
     inputs:
       panache:
@@ -26,7 +34,7 @@ on:
         description: "The first run (default: the oldest the bucket keeps)"
         default: ""
       last_day:
-        description: "The last analysed day (default: the ledgers')"
+        description: "The last analysed day (default: the ledgers'; on the schedule, last month's end)"
         default: ""
 
 concurrency:
@@ -39,7 +47,6 @@ permissions:
 env:
   HF_TOKEN: ${{ secrets.HF_TOKEN }}
   LEDGERS: innovations-live-v1  # folders of the private dataset
-  RESULTS: cause-forecast-v3
 
 defaults:
   run:
@@ -59,7 +66,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: AdrienJKTH/panache
-          ref: ${{ inputs.panache }}
+          ref: ${{ inputs.panache || 'main' }}
           ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
           path: panache
           persist-credentials: false
@@ -68,6 +75,9 @@ jobs:
           uv venv /tmp/panache --python 3.12
           uv pip install --python /tmp/panache/bin/python ./panache/backend
           uv sync --locked
+          version=$(/tmp/panache/bin/python -c \
+            'from panache.core.cause_map import CAUSES_VERSION; print(CAUSES_VERSION)')
+          echo "RESULTS=cause-forecast-v$version" >> "$GITHUB_ENV"
       - name: Take the countries, the stations' ledgers and the days already classed
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,6 +96,10 @@ jobs:
           FIRST: ${{ inputs.first_day }}
           LAST: ${{ inputs.last_day }}
         run: |
+          # On its schedule, to the end of the month before: ERA5 holds it, the ledgers are whole.
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            LAST=$(date -u -d "$(date -u +%Y-%m-01) - 1 day" +%F)
+          fi
           options=()
           if [[ -n "$FIRST" ]]; then options+=(--first-day "$FIRST"); fi
           if [[ -n "$LAST" ]]; then options+=(--last-day "$LAST"); fi
