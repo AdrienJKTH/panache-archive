@@ -4,9 +4,11 @@ name: Track record
 # the work (`panache-track-record`, checked out with the deploy key PANACHE_DEPLOY_KEY). Each start:
 #
 # 1. freezes the causes called on the last CAMS runs, today to J+3, with the time. The run comes
-#    out about 11:35 UTC and a call counts only if it was frozen before its day began, so three
-#    starts a day make up for a late cron or a late run. A start with nothing new takes a minute;
-#    a run takes ~20, most of it the levels of the year.
+#    out about 11:35 UTC and a call counts only if it was frozen before its day began. `Live
+#    innovations` dispatches this workflow each day once the stations' ledgers are published, about
+#    14:20 UTC; the crons, 5 to 7 hours late in December 2026, make up for a missed or an early
+#    start. A start with nothing new takes a minute; a run takes ~15, most of it the levels of the
+#    year.
 # 2. grades the days the EEA's stations have measured since the last start.
 # 3. writes the report again when either brought something.
 #

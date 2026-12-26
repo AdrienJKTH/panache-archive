@@ -5,7 +5,7 @@
 `fine`, `fine-plan`, `space`, `winds-plan`, `winds-build`, `surface-plan`, `surface-build`,
 `surface-pilot`, `emissions-plan`, `emissions-build`, `emissions-pilot`, `edgar-build` and
 `countries`, `tropomi-plan`, `tropomi-build`, `z500-plan`,
-`z500-build` and `z500-check`, as the workflows run them."""
+`z500-build`, `z500-check` and `z500-verify`, as the workflows run them."""
 
 import argparse
 import asyncio
@@ -566,6 +566,28 @@ def _z500_check(args: argparse.Namespace) -> int:
     return 0 if gaps.max() <= z500.TOLERANCE_M else 1
 
 
+def _z500_verify(args: argparse.Namespace) -> int:
+    paths = [Path(asset) for asset in args.assets]
+    print("| Year | Days | Heights (m) | Largest daily change (m) | Against ARCO-ERA5 | Problems |")
+    print("|---|---|---|---|---|---|")
+    failed = False
+    for found in z500.verify(paths):
+        path = next(path for path in paths if path.name == z500.asset_name(found.year))
+        day = date.fromisoformat(f"{found.year}-{args.day}")
+        gaps = z500.compare(path, day)
+        problems = list(found.problems)
+        if gaps.max() > z500.TOLERANCE_M:
+            problems.append("far from ARCO-ERA5")
+        failed = failed or bool(problems)
+        print(
+            f"| {found.year} | {found.days} | {found.low:.0f} to {found.high:.0f} "
+            f"| {found.step:.0f} | {day}: at most {gaps.max():.2f} m, mean {gaps.mean():.2f} m "
+            f"| {', '.join(problems) or 'none'} |",
+            flush=True,
+        )
+    return 1 if failed else 0
+
+
 def _countries(args: argparse.Namespace) -> int:
     path = countries.build(Path(args.raster), Path(args.geojson), Path(args.out))
     print(path)
@@ -803,6 +825,13 @@ def _parser() -> argparse.ArgumentParser:
     z500_checking.add_argument("asset")
     z500_checking.add_argument("--day", help="YYYY-MM-DD; the asset's 15th day by default")
     z500_checking.set_defaults(run=_z500_check)
+
+    z500_verifying = commands.add_parser(
+        "z500-verify", help="check every yearly 500 hPa asset, and a day of each against ARCO-ERA5"
+    )
+    z500_verifying.add_argument("assets", nargs="+")
+    z500_verifying.add_argument("--day", default="07-15", help="MM-DD, compared in each year")
+    z500_verifying.set_defaults(run=_z500_verify)
 
     edgar_building = commands.add_parser(
         "edgar-build", help="build EDGAR's PM2.5 by sector over the winds' box, a file a year"
