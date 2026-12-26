@@ -3,7 +3,9 @@ name: Fine experiment, Europe
 # Panache's D74: what would ~100 m maps of Europe's towns be worth? The 1 km model against the same
 # with the fine features, at the background and traffic stations of the 18 countries of
 # `downscaling-europe-v1`, out of area and out of country, each country and station type apart.
-# One job a scheme, one day in `every`: a job keeps within a runner's 6 hours and 16 GB.
+# One job a scheme, one day in `every`: a job keeps within a runner's 6 hours and 16 GB. The scores
+# stay private (Panache's D114): in the private dataset, never in this public repository's logs,
+# summaries or artifacts.
 
 on:
   workflow_dispatch:
@@ -21,6 +23,9 @@ on:
 permissions:
   contents: read
 
+env:
+  REPORTS: scratch/fine-experiment-europe/${{ github.run_id }}
+
 jobs:
   experiment:
     name: Fine experiment, ${{ matrix.scheme }}
@@ -35,6 +40,7 @@ jobs:
           - scheme: out of country
             slug: country
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
       - name: Check out Panache
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,6 +54,8 @@ jobs:
         run: |
           uv venv /tmp/panache --python 3.12
           uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Install the archive's tools
+        run: uv sync --locked
       - name: Fetch the stations, the fixed layers and the fine tiles
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,20 +76,18 @@ jobs:
           SLUG: ${{ matrix.slug }}
           EVERY: ${{ inputs.every }}
         run: |
-          set -o pipefail
           mkdir -p out
           [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
-          /usr/bin/time -v -o out/time.txt \
+          /usr/bin/time -v -o time.txt \
             /tmp/panache/bin/panache-downscaling-experiment --europe inputs --fine fine \
             --pollutants "$POLLUTANT" --schemes "$SCHEME" --every "$EVERY" \
             --out "out/fine-europe-$POLLUTANT-$SLUG.json" \
-            | tee "out/fine-europe-$POLLUTANT-$SLUG.md"
+            > "out/fine-europe-$POLLUTANT-$SLUG.md"
           {
-            cat "out/fine-europe-$POLLUTANT-$SLUG.md"
-            grep -E "Elapsed|Maximum resident" out/time.txt
+            echo "Scored; the scores are in the private dataset's $REPORTS."
+            grep -E "Elapsed|Maximum resident" time.txt
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: fine-experiment-europe-${{ matrix.slug }}
-          path: out/
+      - name: Keep the scores, in the private dataset
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$REPORTS" out/*
