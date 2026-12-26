@@ -1,7 +1,7 @@
 """Command line: `panache-archive plan`, `build`, `check`, `supervise`, `era5-plan`,
 `era5-build`, `cams-stream-plan`, `cams-stream-build`, `cams-stream-check`,
 `merra2-plan`, `merra2-build`, `mirror`, `stations`, `live-stations`,
-`live-compare`, `targets`, `static`, `private`,
+`live-compare`, `targets`, `static`, `private`, `public`,
 `fine`, `fine-plan`, `space`, `winds-plan`, `winds-build`, `surface-plan`, `surface-build`,
 `surface-pilot`, `emissions-plan`, `emissions-build`, `emissions-pilot`, `edgar-build` and
 `countries`, `tropomi-plan`, `tropomi-build`, `z500-plan`,
@@ -38,6 +38,7 @@ from panache_archive import (
     move,
     plan,
     private,
+    public,
     records,
     space,
     static,
@@ -375,6 +376,26 @@ def _present_forecasts(args: argparse.Namespace) -> int:
         "stale": fine_present.stale_forecasts(names, today),
     }
     print(json.dumps(planned))
+    return 0
+
+
+def _public_store() -> public.PublicStore:
+    token = os.environ.get("HF_TOKEN", "")
+    if not token:
+        raise SystemExit("HF_TOKEN is not set: Hugging Face would refuse the commits")
+    return public.PublicStore(token)
+
+
+def _public_list(args: argparse.Namespace) -> int:
+    for name in _public_store().names(args.folder):
+        print(name)
+    return 0
+
+
+def _public_upload(args: argparse.Namespace) -> int:
+    files = [Path(name) for name in args.files]
+    _public_store().upload(args.folder, files)
+    print(f"{len(files)} files in the public dataset's {args.folder}")
     return 0
 
 
@@ -893,6 +914,17 @@ def _parser() -> argparse.ArgumentParser:
     mirroring.add_argument("--folder", default=mirror.FOLDER, help="the release's folder there")
     mirroring.add_argument("--workdir", help="where each batch of assets is downloaded")
     mirroring.set_defaults(run=_mirror)
+
+    publicly = commands.add_parser(
+        "public", help="the big towns' maps on the public Hugging Face dataset (Panache's D241)"
+    ).add_subparsers(dest="action", required=True)
+    public_list = publicly.add_parser("list", help="the files of a folder, one a line")
+    public_list.add_argument("--folder", required=True, choices=sorted(public.FOLDERS))
+    public_list.set_defaults(run=_public_list)
+    public_upload = publicly.add_parser("upload", help="add files to a folder, in one commit")
+    public_upload.add_argument("--folder", required=True, choices=sorted(public.FOLDERS))
+    public_upload.add_argument("files", nargs="+")
+    public_upload.set_defaults(run=_public_upload)
 
     privately = commands.add_parser(
         "private", help="the private Hugging Face dataset of models and experiment results"
