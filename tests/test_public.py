@@ -10,6 +10,7 @@ from huggingface_hub.hf_api import RepoFile
 from panache_archive import cli, mirror, public
 
 TOWNS = "downscaled-towns-v2"
+LIVE = "downscaled-towns-live-v1"
 
 
 class FakeApi:
@@ -26,7 +27,7 @@ class FakeApi:
     def create_commit(
         self, repo_id: str, operations: Sequence[Any], *, commit_message: str, repo_type: str
     ) -> None:
-        assert commit_message.startswith(TOWNS)
+        assert commit_message.removeprefix("Delete ").startswith((TOWNS, LIVE))
         assert repo_type == "dataset"
         self.commits.append((repo_id, [operation.path_in_repo for operation in operations]))
 
@@ -91,3 +92,32 @@ def test_the_cli_needs_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(SystemExit, match="HF_TOKEN is not set"):
         cli.main(["public", "list", "--folder", TOWNS])
+
+
+def test_files_leave_a_folder_by_their_names_alone() -> None:
+    api = FakeApi()
+    old = "downscaled-pm10-forecast-2026-12-25-to-2026-12-28.towns"
+
+    _store(api).delete(LIVE, [old])
+
+    assert api.commits == [(mirror.REPO_ID, [f"{LIVE}/{old}"])]
+    for folder, names in ((LIVE, None), (LIVE, []), ("cams-europe-v1", ["a.cells"])):
+        with pytest.raises(PermissionError, match="nothing is deleted"):
+            _store(api).delete(folder, names)
+    assert len(api.commits) == 1
+
+
+def test_the_cli_deletes_and_downloads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = FakeApi()
+    monkeypatch.setattr(cli, "_public_store", lambda: _store(api))
+    monkeypatch.setattr(public.PublicStore, "download", lambda *_a: [tmp_path / "a.towns"])
+
+    assert cli.main(["public", "delete", "--folder", LIVE, "a.towns"]) == 0
+    assert cli.main(["public", "download", "--folder", LIVE, "--dir", str(tmp_path)]) == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        f"1 files out of the public dataset's {LIVE}",
+        f"1 files from the public dataset's {LIVE} in {tmp_path}",
+    ]

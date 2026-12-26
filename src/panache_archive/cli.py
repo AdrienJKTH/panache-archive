@@ -400,6 +400,18 @@ def _public_upload(args: argparse.Namespace) -> int:
     return 0
 
 
+def _public_delete(args: argparse.Namespace) -> int:
+    _public_store().delete(args.folder, args.names)
+    print(f"{len(args.names)} files out of the public dataset's {args.folder}")
+    return 0
+
+
+def _public_download(args: argparse.Namespace) -> int:
+    found = _public_store().download(args.folder, args.pattern, Path(args.dir))
+    print(f"{len(found)} files from the public dataset's {args.folder} in {args.dir}")
+    return 0 if found else 1
+
+
 def _private_used(_args: argparse.Namespace) -> int:
     print(_private_store().used())
     return 0
@@ -949,6 +961,15 @@ def _parser() -> argparse.ArgumentParser:
     public_upload.add_argument("--folder", required=True, choices=sorted(public.FOLDERS))
     public_upload.add_argument("files", nargs="+")
     public_upload.set_defaults(run=_public_upload)
+    public_delete = publicly.add_parser("delete", help="take files out of a folder")
+    public_delete.add_argument("--folder", required=True, choices=sorted(public.FOLDERS))
+    public_delete.add_argument("names", nargs="+")
+    public_delete.set_defaults(run=_public_delete)
+    public_download = publicly.add_parser("download", help="files of a folder, by a glob")
+    public_download.add_argument("--folder", required=True, choices=sorted(public.FOLDERS))
+    public_download.add_argument("--pattern", default="*")
+    public_download.add_argument("--dir", required=True)
+    public_download.set_defaults(run=_public_download)
 
     privately = commands.add_parser(
         "private", help="the private Hugging Face dataset of models and experiment results"
