@@ -5,7 +5,7 @@
 `fine`, `fine-plan`, `space`, `winds-plan`, `winds-build`, `surface-plan`, `surface-build`,
 `surface-pilot`, `emissions-plan`, `emissions-build`, `emissions-pilot`, `edgar-build` and
 `countries`, `tropomi-plan`, `tropomi-build`, `z500-plan`,
-`z500-build`, `z500-check` and `z500-verify`, as the workflows run them."""
+`z500-build`, `z500-check`, `z500-verify` and `fingerprints`, as the workflows run them."""
 
 import argparse
 import asyncio
@@ -31,6 +31,7 @@ from panache_archive import (
     era5,
     fine,
     fine_present,
+    fingerprints,
     live_compare,
     live_stations,
     merra2,
@@ -528,6 +529,17 @@ def _months(text: str) -> tuple[int, ...]:
     return ALL_MONTHS if text.strip() == "all" else plan.parse_span(text)
 
 
+def _fingerprints_print(args: argparse.Namespace) -> int:
+    print("\n".join(fingerprints.lines_of(Path(args.dir))))
+    return 0
+
+
+def _fingerprints_add(args: argparse.Namespace) -> int:
+    for name in fingerprints.add(Path(args.list), os.environ["FINGERPRINTS"].splitlines()):
+        print(name)
+    return 0
+
+
 def _winds_plan(args: argparse.Namespace) -> int:
     built = set(Path(args.built).read_text(encoding="utf-8").split()) if args.built else set()
     years = plan.parse_years(args.years)
@@ -803,6 +815,18 @@ def _parser() -> argparse.ArgumentParser:
     winds_building.add_argument("--days", type=int, help="only the month's first days (pilots)")
     winds_building.add_argument("--out", default="dist", help="where the asset is written")
     winds_building.set_defaults(run=_winds_build)
+
+    printed = commands.add_parser(
+        "fingerprints", help="the public fingerprints of Panache's frozen calls"
+    ).add_subparsers(dest="action", required=True)
+    printing = printed.add_parser("print", help="print the line of each frozen file")
+    printing.add_argument("--dir", required=True, help="the folder of the frozen files")
+    printing.set_defaults(run=_fingerprints_print)
+    adding = printed.add_parser(
+        "add", help="add the lines of $FINGERPRINTS to the public list, and print the new files"
+    )
+    adding.add_argument("--list", default="track-record/fingerprints.csv")
+    adding.set_defaults(run=_fingerprints_add)
 
     z500_planning = commands.add_parser("z500-plan", help="print the 500 hPa years not built")
     z500_planning.add_argument("--built", help="a file listing the assets already built")
