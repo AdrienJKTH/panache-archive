@@ -14,7 +14,7 @@ name: Daily 1 km of the present
 #
 # Then today to J+3 from CAMS's latest run, a forecast file a run, the older ones deleted. With the
 # stations' ledger, PM2.5, PM10 and ozone keep part of the last corrected day's change, less each
-# day (Panache's D221).
+# day (Panache's D237).
 # Above LIMIT_BYTES of the private quota the pass stops before writing anything: the quota is
 # 100 GB, and where more maps would go is the owner's choice, never the workflow's.
 #
