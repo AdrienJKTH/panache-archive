@@ -23,6 +23,9 @@ This dataset is a **mirror** of every GitHub release of [AdrienJKTH/panache-arch
 
 - France's own releases, one folder each: `cams-v1/` and `era5-v1/` (France's box, 41-51.5° N, 5.5° W-10° E, as Parquet: one row per cell and day), `downscaling-v1/` (the 1 km downscaling's stations and fixed layers) and `downscaled-v1/` (daily PM2.5 and NO₂ at 1 km over France's land, one `.days` file per pollutant and year, and the LightGBM models), described in [the repository's README](https://github.com/AdrienJKTH/panache-archive#readme).
 
+One folder has no release behind it, and is Panache's own computation rather than repackaged data:
+- `downscaled-towns-v2/`: PM2.5, PM10, NO₂ (daily means) and ozone (the day's maximum 8-hour mean) at 3 arc seconds (~90 by 65 m) over the urban centres of 137 European towns of 500,000 inhabitants or more, in µg/m³, stored to 0.5. One `.days` file per pollutant, town and year, named after the town's Eurostat code (`downscaled-ozone-fr001f-2025.days` is Paris), and one of its monthly means (`typical-…`). **They are a model's estimates, not measurements**: LightGBM on CAMS, ERA5, population, built-up land, relief, land cover and roads, trained on the EEA's background and traffic stations. Do not read which of two neighbouring streets is worse, nor a difference in µg/m³ between two places. Sources to credit: the Copernicus Atmosphere Monitoring Service and Climate Change Service, the European Environment Agency, CORINE Land Cover 2018 (Copernicus Land Monitoring Service), JRC's GHSL, the Copernicus DEM, and © OpenStreetMap contributors (ODbL).
+
 ## What it holds
 
 One file per variable and year, such as `cams-europe-v1/cams-pm10-2021-validated.cells`:
