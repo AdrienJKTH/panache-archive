@@ -12,7 +12,7 @@ name: Track record
 #
 # It reads CAMS's and GFS's runs in Open-Meteo's public bucket, the stations of
 # `downscaling-europe-v1` and `downscaling-domain-v1`, and Panache's private ledgers
-# (`innovations-live-v1`) and replayed runs (`cause-forecast-v1`). What it writes is Panache's
+# (`innovations-live-v1`) and replayed runs (`cause-forecast-v3`). What it writes is Panache's
 # (D114): the calls, the grades and the report go to the private dataset's `track-record-v1`,
 # never to a release, an artifact, the log or the summary. A call already there is never replaced.
 
@@ -38,7 +38,7 @@ env:
   HF_TOKEN: ${{ secrets.HF_TOKEN }}
   GH_TOKEN: ${{ github.token }}
   LEDGERS: innovations-live-v1  # folders of the private dataset
-  REPLAYED: cause-forecast-v1
+  REPLAYED: cause-forecast-v3  # the rules the frozen calls are made with (D210)
   RESULTS: track-record-v1
 
 defaults:
