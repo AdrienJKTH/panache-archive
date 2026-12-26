@@ -7,6 +7,9 @@ name: Downscaling the present
 # It reads the reanalysis and ERA5 of the domain's archives, and the stream and IFS from
 # Open-Meteo's public bucket on AWS Open Data (~35 GB a pollutant, estimated), one pollutant a job.
 #
+# With `fine`, the same question at ~100 m (Panache's D245): `panache-downscaling-present-fine`
+# judges the big towns' model of the present against 1 km, at background and traffic stations.
+#
 # The tables and scores are what Panache learns (D114): they go to the private dataset's folder
 # present-runs/<run>, never to a release, an artifact, the log or the summary, which only say how
 # long it took and how much memory.
@@ -20,12 +23,17 @@ on:
       pollutants:
         description: "The pollutants to judge, a JSON list"
         default: '["pm2_5", "nitrogen_dioxide", "pm10", "ozone"]'
+      fine:
+        description: "Judge ~100 m against 1 km rather than the 1 km's schemes"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 env:
   FOLDER: present-runs/${{ github.run_id }}  # a folder of the private dataset
+  FINE: ${{ inputs.fine }}
 
 jobs:
   judge:
@@ -59,9 +67,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           POLLUTANT: ${{ matrix.pollutant }}
-        run: >
-          gh release download downscaling-europe-v1 --repo "$GITHUB_REPOSITORY" --dir inputs
-          --pattern "stations-*-$POLLUTANT.parquet" --pattern "static-europe-1km.npz"
+        run: |
+          scripts/fetch-release.sh downscaling-europe-v1 \
+            "^(stations-.*-$POLLUTANT\.parquet|static-europe-1km\.npz)$" inputs
+          if [ "$FINE" = true ]; then
+            for release in fine-europe-west-v1 fine-europe-east-v1; do
+              scripts/fetch-release.sh "$release" '^fine-.*\.npz$' fine
+            done
+          fi
       - name: Judge
         env:
           POLLUTANT: ${{ matrix.pollutant }}
@@ -69,10 +82,13 @@ jobs:
           mkdir -p out
           [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
           # The tables are printed to a file: the log of a public repository is public.
-          /usr/bin/time -v -o time.txt \
-            /tmp/panache/bin/panache-downscaling-present --europe inputs \
-            --pollutants "$POLLUTANT" --out "out/present-$POLLUTANT.json" \
-            > "out/present-$POLLUTANT.md"
+          if [ "$FINE" = true ]; then
+            judge=(panache-downscaling-present-fine --fine fine --pollutant "$POLLUTANT")
+          else
+            judge=(panache-downscaling-present --pollutants "$POLLUTANT")
+          fi
+          /usr/bin/time -v -o time.txt "/tmp/panache/bin/${judge[0]}" --europe inputs \
+            "${judge[@]:1}" --out "out/present-$POLLUTANT.json" > "out/present-$POLLUTANT.md"
           {
             echo "Judged $POLLUTANT; the scores are in the private dataset's $FOLDER."
             grep -E "Elapsed|Maximum resident" time.txt
