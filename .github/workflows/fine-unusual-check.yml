@@ -19,6 +19,10 @@ name: Fine unusual check
 # (`panache-fine-unusual-hindcast`): how its days spread beside the record's, which no day it
 # learnt from can say.
 #
+# With `days: remedies` (Panache's D221), the values two such runs kept are read again, a few
+# minutes: why the present's high days are missed (`panache-fine-unusual-spread`) and what each
+# remedy gives back (`panache-fine-unusual-remedies`).
+#
 # The scores, and the values they come from, are what Panache learns (its D114): they go to the
 # private dataset's folder scratch/fine-unusual-check, never to a release, an artifact, the log or
 # the summary.
@@ -32,8 +36,14 @@ on:
       days:
         description: "The days checked: the record's, the present's (from March 2026), or 2024-2025 replayed"
         type: choice
-        options: [record, present, hindcast]
+        options: [record, present, hindcast, remedies]
         default: record
+      present_run:
+        description: "remedies: the id of the `present` run whose values are read"
+        default: ""
+      hindcast_run:
+        description: "remedies: the id of the `hindcast` run whose values are read"
+        default: ""
 
 permissions:
   contents: read
@@ -205,6 +215,54 @@ jobs:
             grep -E "Elapsed|Maximum resident" time.txt
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the values, in the private dataset
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run panache-archive private upload --folder "$REPORTS" report/*
+
+  remedies:
+    name: Score the remedies
+    if: inputs.days == 'remedies'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PRESENT_RUN: ${{ inputs.present_run }}
+      HINDCAST_RUN: ${{ inputs.hindcast_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Fetch the two runs' values
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          [[ "$PRESENT_RUN" =~ ^[0-9]+$ && "$HINDCAST_RUN" =~ ^[0-9]+$ ]]
+          uv run panache-archive private download --pattern present-stations.npz --dir values \
+            --folder "scratch/fine-unusual-check/$PRESENT_RUN"
+          uv run panache-archive private download --pattern "hindcast-*.npz" --dir values \
+            --folder "scratch/fine-unusual-check/$HINDCAST_RUN"
+      - name: Score
+        run: |
+          /tmp/panache/bin/panache-fine-unusual-spread --present values/present-stations.npz \
+            --hindcasts values --out report/spread.json
+          /tmp/panache/bin/panache-fine-unusual-remedies --present values/present-stations.npz \
+            --hindcasts values --out report
+          echo "Scored; the scores are in the private dataset's $REPORTS." >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the scores, in the private dataset
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: uv run panache-archive private upload --folder "$REPORTS" report/*
