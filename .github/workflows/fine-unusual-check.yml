@@ -14,12 +14,12 @@ name: Fine unusual check
 # (innovations-live-v1), the present's 1 km models and maps (downscaled-live-v1), and CAMS's
 # stream and IFS from Open-Meteo's public bucket on AWS.
 #
-# With `days: hindcast` (Panache's D221), the present's 1 km model is trained again without each
+# With `days: hindcast` (Panache's D237), the present's 1 km model is trained again without each
 # quarter of 2024-2025 in turn and replays it at the same stations, a job a pollutant
 # (`panache-fine-unusual-hindcast`): how its days spread beside the record's, which no day it
 # learnt from can say.
 #
-# With `days: remedies` (Panache's D221), the values two such runs kept are read again, a few
+# With `days: remedies` (Panache's D237), the values two such runs kept are read again, a few
 # minutes: why the present's high days are missed (`panache-fine-unusual-spread`) and what each
 # remedy gives back (`panache-fine-unusual-remedies`).
 #
