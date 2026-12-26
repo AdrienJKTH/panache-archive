@@ -1,0 +1,348 @@
+name: Town maps of the present
+
+# The big towns at ~100 m from 1 January 2026 to J+3 (Panache's D245): PM2.5, PM10, NO2 and ozone,
+# as `Daily 1 km of the present` does at 1 km and after each of its passes. One `.towns` file a
+# pollutant and span of days, every town in it, in the folder downscaled-towns-live-v1 of the
+# public Hugging Face dataset (`panache_archive.public`); the models stay in the private one.
+#
+# - `train`: the ~100 m models of the present the private dataset lacks, by hand (`train`).
+# - `map`: the days after the last file up to yesterday, or, by hand, every month from `first`.
+#   With a stations' ledger, a pollutant's days are corrected as at 1 km (D140), into `corrected`
+#   files up to the ledger's last day.
+# - `forecast`: today to J+3 from CAMS's latest run, a file a run, the older ones deleted.
+# - `tidy`: files held better elsewhere deleted, a month over joined into one file.
+#
+# What to do is read from the files' names, which are the 1 km maps' but for their extension.
+
+on:
+  workflow_run:
+    workflows: [Daily 1 km of the present]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      panache:
+        description: "The commit, branch or tag of AdrienJKTH/panache to run"
+        default: main
+      train:
+        description: "Train the models the private dataset lacks"
+        type: boolean
+        default: false
+      first:
+        description: "Map every month from this day, a month's first (ISO); empty for the last days"
+        default: ""
+      pollutants:
+        description: "The pollutants, a JSON list"
+        default: '["pm2_5", "pm10", "nitrogen_dioxide", "ozone"]'
+
+concurrency:
+  group: towns-present
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  FOLDER: downscaled-towns-live-v1  # of the public dataset; its models, of the private one
+  ONE_KM: downscaled-live-v1  # of the private dataset: the 1 km models of the present
+  LEDGERS: innovations-live-v1  # of the private dataset: the stations' innovations (D95)
+  POLLUTANTS: ${{ inputs.pollutants || '["pm2_5", "pm10", "nitrogen_dioxide", "ozone"]' }}
+
+jobs:
+  train:
+    name: Train ${{ matrix.pollutant }}
+    if: inputs.train
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      matrix:
+        pollutant: ${{ fromJSON(inputs.pollutants || '[]') }}
+    env:
+      POLLUTANT: ${{ matrix.pollutant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache || 'main' }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Train the model the private dataset lacks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          # A published model stays: the maps built with it would no longer match a new one.
+          model="downscaling-fine-present-$POLLUTANT.lgb.txt"
+          if uv run panache-archive private list --folder "$FOLDER" | grep -qx "$model"; then
+            echo "$model is trained already" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          scripts/fetch-release.sh downscaling-europe-v1 "^stations-.*-$POLLUTANT\.parquet$" inputs
+          scripts/fetch-release.sh downscaling-domain-v1 '^static-domain-1km\.npz$' domain
+          for release in fine-europe-west-v1 fine-europe-east-v1; do
+            scripts/fetch-release.sh "$release" '^fine-.*\.npz$' fine
+          done
+          /usr/bin/time -v -o time.txt /tmp/panache/bin/panache-downscaling-towns-present train \
+            --europe inputs --domain domain --fine fine --pollutant "$POLLUTANT" --out models
+          grep -E "Elapsed|Maximum resident" time.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run panache-archive private upload --folder "$FOLDER" "models/$model"
+
+  plan:
+    name: Plan the days
+    needs: train
+    if: ${{ !cancelled() && (needs.train.result == 'success' || needs.train.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    outputs:
+      spans: ${{ steps.plan.outputs.spans }}
+      forecasts: ${{ steps.plan.outputs.forecasts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - run: uv sync --locked
+      - id: plan
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          FIRST: ${{ inputs.first }}
+        run: |
+          today=$(date -u +%F)
+          uv run panache-archive private list --folder "$FOLDER" > models.txt
+          uv run panache-archive public list --folder "$FOLDER" | sed 's/\.towns$/.days/' > files.txt
+          # The pollutants whose model is trained: without any, nothing is mapped yet.
+          trained=$(jq -c --rawfile models models.txt '[.[] as $p
+            | select(($models | split("\n")) | index("downscaling-fine-present-\($p).lgb.txt"))
+            | $p]' <<< "$POLLUTANTS")
+          if [ -n "$FIRST" ]; then
+            spans="[]" first=$FIRST last=$(date -u -d yesterday +%F)
+            while [[ ! "$first" > "$last" ]]; do
+              end=$(date -u -d "$first +1 month -1 day" +%F)
+              if [[ "$end" > "$last" ]]; then end=$last; fi
+              for pollutant in $(jq -r '.[]' <<< "$trained"); do
+                if ! grep -qE "^downscaled-$pollutant-(present|corrected)-$first-to-" files.txt; then
+                  spans=$(jq -c --arg p "$pollutant" --arg f "$first" --arg l "$end" \
+                    '. + [{pollutant: $p, first: $f, last: $l}]' <<< "$spans")
+                fi
+              done
+              first=$(date -u -d "$first +1 month" +%F)
+            done
+          else
+            spans=$(uv run panache-archive present-plan --files files.txt --today "$today")
+          fi
+          only='[.[] | select(.pollutant as $p | $trained | index($p))]'
+          spans=$(jq -c --argjson trained "$trained" "$only" <<< "$spans")
+          forecasts=$(uv run panache-archive present-forecasts --files files.txt --today "$today" \
+            | jq -c --argjson trained "$trained" '[.build[] | select(. as $p | $trained | index($p))]')
+          # A first catch-up has no file yet to say which pollutants to forecast.
+          if [ -n "$FIRST" ]; then forecasts=$trained; fi
+          echo "spans=$spans" >> "$GITHUB_OUTPUT"
+          echo "forecasts=$forecasts" >> "$GITHUB_OUTPUT"
+          echo "$(jq length <<< "$spans") spans of days to map, $(jq length <<< "$forecasts")" \
+            "forecasts" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  map:
+    name: ${{ matrix.pollutant }} from ${{ matrix.first }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.spans != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.spans) }}
+    env:
+      POLLUTANT: ${{ matrix.pollutant }}
+      FIRST: ${{ matrix.first }}
+      LAST: ${{ matrix.last }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache || 'main' }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Fetch the fixed layers, the models and the stations' ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p inputs ledgers
+          scripts/fetch-release.sh downscaling-domain-v1 '^static-domain-1km\.npz$' domain
+          for release in fine-europe-west-v1 fine-europe-east-v1; do
+            scripts/fetch-release.sh "$release" '^fine-.*\.npz$' fine
+          done
+          uv run panache-archive private download --folder "$FOLDER" \
+            --pattern "downscaling-fine-present-$POLLUTANT.lgb.txt" --dir models
+          uv run panache-archive private download --folder "$ONE_KM" \
+            --pattern "downscaling-present-$POLLUTANT.lgb.txt" --dir models
+          if uv run panache-archive private list --folder "$LEDGERS" \
+            | grep -qx "innovations-$POLLUTANT.parquet"; then
+            uv run panache-archive private download --folder "$LEDGERS" \
+              --pattern "innovations-$POLLUTANT.parquet" --dir ledgers
+          fi
+      - name: Map the days
+        run: |
+          /usr/bin/time -v -o time.txt /tmp/panache/bin/panache-downscaling-towns-present map \
+            --europe inputs --domain domain --fine fine --pollutant "$POLLUTANT" \
+            --models models --ledgers ledgers --first "$FIRST" --last "$LAST" --out maps \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -E "Elapsed|Maximum resident" time.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publish them
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          shopt -s nullglob
+          built=(maps/*.towns)
+          if [[ ${#built[@]} -gt 0 ]]; then
+            uv run panache-archive public upload --folder "$FOLDER" "${built[@]}"
+          fi
+
+  forecast:
+    name: ${{ matrix.pollutant }} ahead
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.forecasts != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        pollutant: ${{ fromJSON(needs.plan.outputs.forecasts) }}
+    env:
+      POLLUTANT: ${{ matrix.pollutant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache || 'main' }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Fetch the fixed layers, the models and the stations' ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p inputs ledgers
+          scripts/fetch-release.sh downscaling-domain-v1 '^static-domain-1km\.npz$' domain
+          for release in fine-europe-west-v1 fine-europe-east-v1; do
+            scripts/fetch-release.sh "$release" '^fine-.*\.npz$' fine
+          done
+          uv run panache-archive private download --folder "$FOLDER" \
+            --pattern "downscaling-fine-present-$POLLUTANT.lgb.txt" --dir models
+          uv run panache-archive private download --folder "$ONE_KM" \
+            --pattern "downscaling-present-$POLLUTANT.lgb.txt" --dir models
+          if uv run panache-archive private list --folder "$LEDGERS" \
+            | grep -qx "innovations-$POLLUTANT.parquet"; then
+            uv run panache-archive private download --folder "$LEDGERS" \
+              --pattern "innovations-$POLLUTANT.parquet" --dir ledgers
+          fi
+      - name: Map today to J+3
+        run: |
+          /tmp/panache/bin/panache-downscaling-towns-present forecast \
+            --europe inputs --domain domain --fine fine --pollutant "$POLLUTANT" \
+            --models models --ledgers ledgers --out maps | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publish them, and drop the older runs'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uv run panache-archive public upload --folder "$FOLDER" maps/*.towns
+          uv run panache-archive public list --folder "$FOLDER" | sed 's/\.towns$/.days/' > files.txt
+          mapfile -t stale < <(uv run panache-archive present-forecasts --files files.txt \
+            --today "$(date -u +%F)" | jq -r '.stale[]' | grep -- "-$POLLUTANT-forecast-" \
+            | sed 's/\.days$/.towns/' || true)
+          if [[ ${#stale[@]} -gt 0 ]]; then
+            uv run panache-archive public delete --folder "$FOLDER" "${stale[@]}"
+          fi
+
+  tidy:
+    name: Drop what is held better, join the months over
+    needs: [plan, map]
+    # After the maps, even when there were none to make or one failed: a month joins once whole.
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Check out Panache
+        # Panache's repository is private: a read-only deploy key on it, whose private half is
+        # this repository's secret PANACHE_DEPLOY_KEY.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdrienJKTH/panache
+          ref: ${{ inputs.panache || 'main' }}
+          ssh-key: ${{ secrets.PANACHE_DEPLOY_KEY }}
+          path: panache
+          persist-credentials: false
+      - name: Install Panache's backend
+        run: |
+          uv venv /tmp/panache --python 3.12
+          uv pip install --python /tmp/panache/bin/python ./panache/backend
+          [ -x /usr/bin/time ] || sudo apt-get install -y -q time > /dev/null
+      - name: Install the archive's tools
+        run: uv sync --locked
+      - name: Drop, then join
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          held() { uv run panache-archive public list --folder "$FOLDER" | sed 's/\.towns$/.days/'; }
+          held > files.txt
+          mapfile -t old < <(uv run panache-archive present-superseded --files files.txt \
+            | jq -r '.[]' | sed 's/\.days$/.towns/')
+          if [[ ${#old[@]} -gt 0 ]]; then
+            uv run panache-archive public delete --folder "$FOLDER" "${old[@]}"
+            held > files.txt
+          fi
+          uv run panache-archive present-joins --files files.txt --today "$(date -u +%F)" \
+            | sed 's/\.days"/.towns"/g' > joins.json
+          echo "${#old[@]} files dropped, $(jq length joins.json) months to join" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          for i in $(seq 0 $(($(jq length joins.json) - 1))); do
+            name=$(jq -r ".[$i].name" joins.json)
+            mapfile -t parts < <(jq -r ".[$i].parts[]" joins.json)
+            rm -rf parts joined && mkdir -p parts joined
+            for part in "${parts[@]}"; do
+              uv run panache-archive public download --folder "$FOLDER" --pattern "$part" --dir parts
+            done
+            /tmp/panache/bin/panache-downscaling-towns-present join \
+              --parts "${parts[@]/#/parts/}" --out "joined/$name"
+            uv run panache-archive public upload --folder "$FOLDER" "joined/$name"
+            # Only once the month is up.
+            uv run panache-archive public delete --folder "$FOLDER" "${parts[@]}"
+          done
