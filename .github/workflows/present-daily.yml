@@ -12,7 +12,9 @@ name: Daily 1 km of the present
 # innovations-live-v1) is drawn and corrected in one pass, into `corrected` files, up to the
 # ledger's last day; a stream's file whose days are all corrected is then deleted.
 #
-# Then today to J+3 from CAMS's latest run, a forecast file a run, the older ones deleted.
+# Then today to J+3 from CAMS's latest run, a forecast file a run, the older ones deleted. With the
+# stations' ledger, PM2.5, PM10 and ozone keep part of the last corrected day's change, less each
+# day (Panache's D237).
 # Above LIMIT_BYTES of the private quota the pass stops before writing anything: the quota is
 # 100 GB, and where more maps would go is the owner's choice, never the workflow's.
 #
@@ -170,7 +172,7 @@ jobs:
           uv pip install --python /tmp/panache/bin/python ./panache/backend
       - name: Install the archive's tools
         run: uv sync --locked
-      - name: Fetch the fixed layers and the live model
+      - name: Fetch the fixed layers, the live model and the stations' ledger
         env:
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -182,11 +184,17 @@ jobs:
             --pattern static-domain-1km.npz
           uv run panache-archive private download --folder "$FOLDER" \
             --pattern "downscaling-present-$POLLUTANT.lgb.txt" --dir models
+          mkdir -p ledgers
+          if uv run panache-archive private list --folder "$LEDGERS" \
+            | grep -qx "innovations-$POLLUTANT.parquet"; then
+            uv run panache-archive private download --folder "$LEDGERS" \
+              --pattern "innovations-$POLLUTANT.parquet" --dir ledgers
+          fi
       - name: Map today to J+3
         run: |
           /tmp/panache/bin/panache-downscaling-present-maps forecast --europe inputs \
-            --domain domain --pollutant "$POLLUTANT" --models models --out maps \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            --domain domain --pollutant "$POLLUTANT" --models models --ledgers ledgers \
+            --out maps | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep them, privately, and drop the older runs'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
