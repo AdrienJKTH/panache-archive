@@ -51,12 +51,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          # Every release of the repository: everything is on both hosts (Adrien, 2026-11-02).
-          for release in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
-              --json tagName --jq '.[].tagName'); do
-            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$release" > release.json \
-              || echo '{"assets": []}' > release.json
-            echo "**$release**: $(uv run panache-archive mirror --release release.json \
-              --folder "$release" --card docs/hugging-face-card.md --workdir "$RUNNER_TEMP")" \
-              | tee -a "$GITHUB_STEP_SUMMARY"
+          # Every release of the repository: everything is on both hosts (Adrien, 2026-11-02). A
+          # release whose list GitHub does not give (its hourly API limit, a cut) is left as it
+          # is and fails the run: taken for an empty one, it emptied the mirror on 2026-12-26.
+          failed=()
+          releases=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json tagName --jq '.[].tagName')
+          for release in $releases; do
+            if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$release" > release.json \
+              && done=$(uv run panache-archive mirror --release release.json \
+                --folder "$release" --card docs/hugging-face-card.md --workdir "$RUNNER_TEMP")
+            then
+              echo "**$release**: $done" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              failed+=("$release")
+            fi
           done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "Not mirrored this time: ${failed[*]}" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
