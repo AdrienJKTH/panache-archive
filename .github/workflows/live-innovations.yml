@@ -185,7 +185,7 @@ jobs:
           fi
 
   analysis:
-    name: Live analysis next
+    name: Live analysis and Track record next
     needs: build
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -193,3 +193,7 @@ jobs:
     steps:
       - name: Dispatch Live analysis
         run: gh workflow run "Live analysis" --repo "$GITHUB_REPOSITORY" --ref main
+      - name: Dispatch Track record
+        # It grades the days these ledgers have just gained, and freezes the calls of the day's
+        # CAMS run hours before its own late cron would (Panache's D211).
+        run: gh workflow run "Track record" --repo "$GITHUB_REPOSITORY" --ref main
