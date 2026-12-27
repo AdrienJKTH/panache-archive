@@ -8,7 +8,8 @@ name: Town maps of the present
 # - `train`: the ~100 m models of the present the private dataset lacks, by hand (`train`).
 # - `map`: the days after the last file up to yesterday, or, by hand, every month from `first`.
 #   With a stations' ledger, a pollutant's days are corrected as at 1 km (D140), into `corrected`
-#   files up to the ledger's last day.
+#   files up to the ledger's last day. With `redraw`, months already there are drawn again under
+#   the same name, as after a change of the stations' correction.
 # - `forecast`: today to J+3 from CAMS's latest run, a file a run, the older ones deleted.
 # - `tidy`: files held better elsewhere deleted, a month over joined into one file.
 #
@@ -30,6 +31,13 @@ on:
       first:
         description: "Map every month from this day, a month's first (ISO); empty for the last days"
         default: ""
+      last:
+        description: "With `first`: the last day to map (ISO); yesterday when empty"
+        default: ""
+      redraw:
+        description: "With `first`: draw the months again even where they are there"
+        type: boolean
+        default: false
       pollutants:
         description: "The pollutants, a JSON list"
         default: '["pm2_5", "pm10", "nitrogen_dioxide", "ozone"]'
@@ -115,6 +123,8 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           FIRST: ${{ inputs.first }}
+          LAST: ${{ inputs.last }}
+          REDRAW: ${{ inputs.redraw }}
         run: |
           today=$(date -u +%F)
           uv run panache-archive private list --folder "$FOLDER" > models.txt
@@ -124,12 +134,14 @@ jobs:
             | select(($models | split("\n")) | index("downscaling-fine-present-\($p).lgb.txt"))
             | $p]' <<< "$POLLUTANTS")
           if [ -n "$FIRST" ]; then
-            spans="[]" first=$FIRST last=$(date -u -d yesterday +%F)
+            spans="[]" first=$FIRST last=${LAST:-$(date -u -d yesterday +%F)}
             while [[ ! "$first" > "$last" ]]; do
               end=$(date -u -d "$first +1 month -1 day" +%F)
               if [[ "$end" > "$last" ]]; then end=$last; fi
               for pollutant in $(jq -r '.[]' <<< "$trained"); do
-                if ! grep -qE "^downscaled-$pollutant-(present|corrected)-$first-to-" files.txt; then
+                if [ "$REDRAW" = true ] \
+                  || ! grep -qE "^downscaled-$pollutant-(present|corrected)-$first-to-" files.txt
+                then
                   spans=$(jq -c --arg p "$pollutant" --arg f "$first" --arg l "$end" \
                     '. + [{pollutant: $p, first: $f, last: $l}]' <<< "$spans")
                 fi
