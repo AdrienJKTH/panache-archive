@@ -23,8 +23,14 @@ name: Measurement register
 # - `hamburg` (read on 2026-12-25): the city's NO2 passive samplers 2015-2018, Behörde für Umwelt und
 #   Energie, DL-DE BY 2.0. Nothing is downloaded here: the city's server does not answer GitHub's
 #   runners, so the rows ship with Panache's reader.
+# - `luxembourg-reports` (read on 2026-12-27, Panache's D251): Pacte climat 2019, 2020, 2022, 2023
+#   and 2025, the Administration de l'environnement's five PDF reports (~1.4-3.7 MB each) and its map
+#   (a GeoPackage of ~390 kB), download.data.public.lu, CC0, one campaign a year;
+# - `wuppertal-2006-2007` (read on 2026-12-27, D251): the city's NO2 tubes in 2006 and 2007, a PDF of
+#   one page, daten.wuppertal.de, CC BY 4.0 (~690 kB zip and the stations' GeoJSON).
 # The sources that are only a mapping in Panache (`research/measurements/mappings/`) are read with
-# `--mapping`; the three first have a hand-written reader as well (`--source`), Hamburg only that.
+# `--mapping`; the three first have a hand-written reader as well (`--source`), Hamburg and the two
+# after it only that.
 #
 # `discover` (an input) also asks Zenodo's and data.europa.eu's search APIs for candidate sources
 # in eight languages (`panache-measurements discover`): public catalogues' metadata, so the list is
@@ -41,7 +47,7 @@ on:
         default: main
       sources:
         description: "The sources to collect, a JSON list"
-        default: '["xaire", "luxembourg-2021", "wuppertal", "the-hague-2018", "the-hague-2021", "the-hague-2022", "leipzig", "uk-york", "uk-camden", "uk-durham", "uk-leeds", "hamburg"]'
+        default: '["xaire", "luxembourg-2021", "wuppertal", "the-hague-2018", "the-hague-2021", "the-hague-2022", "leipzig", "uk-york", "uk-camden", "uk-durham", "uk-leeds", "hamburg", "luxembourg-reports", "wuppertal-2006-2007"]'
       discover:
         description: "Also search the open-data catalogues for candidate sources"
         type: boolean
@@ -92,7 +98,7 @@ jobs:
           mkdir -p out
           # The log names the campaign's score: kept off the public log (D114).
           case "$SOURCE" in
-            xaire|luxembourg-2021|wuppertal|hamburg) which=(--source "$SOURCE") ;;
+            xaire|luxembourg-2021|luxembourg-reports|wuppertal|wuppertal-2006-2007|hamburg) which=(--source "$SOURCE") ;;
             *) which=(--mapping "panache/backend/src/panache/research/measurements/mappings/$SOURCE.json") ;;
           esac
           /tmp/panache/bin/panache-measurements collect "${which[@]}" --out out \
