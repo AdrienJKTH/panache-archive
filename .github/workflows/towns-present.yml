@@ -43,7 +43,9 @@ on:
         default: '["pm2_5", "pm10", "nitrogen_dioxide", "ozone"]'
 
 concurrency:
-  group: towns-present
+  # A group keeps one waiting run, and a newer one cancels it: the evening's pass took the place of
+  # months to draw again on 2026-12-27. Those replace files already there, whatever the passes do.
+  group: ${{ inputs.redraw && 'towns-present-redraw' || 'towns-present' }}
   cancel-in-progress: false
 
 permissions:
