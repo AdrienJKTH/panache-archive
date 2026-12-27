@@ -9,9 +9,10 @@ hours are reported (by 30 September of the next year). Hours are later marked "p
 verified" (2) or "verified" (1) by some networks; the rest stay "not verified" (3).
 
 Each file is read as `stations` reads the validated ones, the same UTC days, the same statistics
-and the same rule on hours, after a screening of the hours (`Screening`) that the validated data do
-not need. A day's values of every country make one asset per pollutant, of the validated assets'
-schema and metadata, each point's country in its own entry.
+and the same rule on hours, but on the clock it is written in (`live_clocks`), and after a screening
+of the hours (`Screening`) that the validated data do not need. A day's values of every country make
+one asset per pollutant, of the validated assets' schema and metadata, each point's country in its
+own entry.
 """
 
 import json
@@ -31,7 +32,7 @@ import numpy as np
 import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
-from panache_archive import web
+from panache_archive import live_clocks, web
 from panache_archive.stations import (
     DATASET_URL,
     DOWNLOAD_API,
@@ -68,8 +69,10 @@ CEILINGS: Final[Mapping[Pollutant, float]] = {
 """Hourly values no air in Europe reaches, µg/m³: about twice the highest hours of record (PM10 in
 the Canary Islands' dust of February 2020, ozone in the 1970s' photochemical smog, NO2 in
 London's smog of December 1991), so that only a broken instrument or a wrong unit goes over."""
-STUCK_HOURS: Final = 24
-"""Consecutive hours of one same value that make it stuck: a whole day without a change."""
+STUCK_HOURS: Final = 25
+"""Consecutive hours of one same value that make it stuck: more than a day without a change. A whole
+day is a measurement: 129 of Italy's particle points, in Lombardy and elsewhere, write a filter's
+daily value into each of its 24 hours (Panache's D249)."""
 logger = logging.getLogger(__name__)
 
 
@@ -161,10 +164,15 @@ def read_country(
     """Every daily value of `pollutant` the up-to-date files of `country` hold, screened."""
     # The listing does not depend on the days asked: one year lists every file.
     urls = list_files(country, pollutant, [date.today().year], read=read, dataset=UP_TO_DATE)
+
+    def on_utc(sampling_point: str, starts: NDArray[np.datetime64]) -> NDArray[np.datetime64]:
+        return live_clocks.to_utc(starts, live_clocks.clock_of(country, sampling_point))
+
+    def days_of(url: str) -> PointDays:
+        return daily_means(read(_get(url)), pollutant.statistic, screening, on_utc)
+
     with ThreadPoolExecutor(max_workers=downloads) as pool:
-        found = list(
-            pool.map(lambda url: daily_means(read(_get(url)), pollutant.statistic, screening), urls)
-        )
+        found = list(pool.map(days_of, urls))
     return CountryDays(country, read_points(metadata, country, pollutant), found, len(urls))
 
 
@@ -223,6 +231,11 @@ def write_days(
                 "ceiling": screening.ceiling,
                 "stuck_hours": STUCK_HOURS,
                 "removed": screening.of_day(day.isoformat()),
+            },
+            "hours_ahead_of_utc": {
+                part.country: asdict(live_clocks.COUNTRIES[part.country])
+                for part in countries
+                if part.country in live_clocks.COUNTRIES
             },
             "dataset_url": DATASET_URL,
             "attribution": ATTRIBUTION,
