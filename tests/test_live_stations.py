@@ -39,20 +39,26 @@ def test_values_above_the_pollutant_s_ceiling_are_removed() -> None:
     assert screening.total()["ceiling"] == 1
 
 
-def test_a_value_unchanged_for_a_whole_day_is_stuck() -> None:
-    values = np.array([7.0] * 24 + [8.0] + [9.0] * 23)
+def test_a_value_unchanged_for_more_than_a_day_is_stuck() -> None:
+    values = np.array([7.0] * 25 + [8.0] + [9.0] * 22)
     screening = Screening(Pollutant.PM10)
 
     kept = screening(times(values.size), values)
 
-    assert kept.tolist() == [False] * 24 + [True] * 24
-    assert screening.total() == {"negative": 0, "ceiling": 0, "stuck": 24, "kept": 24}
+    assert kept.tolist() == [False] * 25 + [True] * 23
+    assert screening.total() == {"negative": 0, "ceiling": 0, "stuck": 25, "kept": 23}
+
+
+def test_a_filter_s_daily_value_written_into_each_hour_is_a_measurement() -> None:
+    values = np.repeat([67.0, 63.0, 37.0], 24)
+
+    assert Screening(Pollutant.PM10)(times(values.size), values).all()
 
 
 def test_a_gap_in_the_hours_breaks_a_run() -> None:
-    hours_ = np.concatenate([times(12), times(12, "2026-11-10T13")])
+    hours_ = np.concatenate([times(13), times(13, "2026-11-10T14")])
 
-    assert not live_stations.stuck(hours_, np.full(24, 3.0)).any()
+    assert not live_stations.stuck(hours_, np.full(26, 3.0)).any()
     assert live_stations.stuck(hours_[:0], np.array([])).size == 0
 
 
@@ -152,6 +158,32 @@ def test_a_day_s_asset_holds_every_country_s_points_in_the_validated_schema(
     assert pq.read_table(paths[1]).num_rows == 0
     report = json.loads((tmp_path / "screening-pm2_5.json").read_text())
     assert report == {"negative": 0, "ceiling": 0, "stuck": 0, "kept": 72, "files": 3}
+
+
+def test_each_country_s_days_are_cut_on_the_clock_of_its_files(tmp_path: Path) -> None:
+    # Latvia's files run two hours ahead of UTC: 10 November is written 02:00 to 01:00. Cut at
+    # UTC+1, the day would hold an hour of the 9th, and lose its own last one.
+    meta = metadata(point_row("LV", "SPO-LV1", "LV0001A", "6001"))
+    rows = hours(datetime(2026, 11, 10, 1), [500.0, *[9.0, 11.0] * 12])
+    files = {"https://e/LV/a.parquet": station_file("SPO-LV1", rows)}
+    service = fake_service(files, [])
+
+    def read(request: urllib.request.Request | str) -> bytes:
+        url = request if isinstance(request, str) else request.full_url
+        return meta if url == stations.METADATA_URL else service(request)
+
+    [path] = live_stations.build(
+        Pollutant.PM2_5,
+        date(2026, 11, 10),
+        date(2026, 11, 10),
+        tmp_path,
+        countries=["LV"],
+        read=read,
+        downloads=1,
+    )
+
+    assert pq.read_table(path)["mean"].to_pylist() == [10.0]
+    assert read_metadata(path)["hours_ahead_of_utc"] == {"LV": {"winter": 2, "summer": 2}}
 
 
 def test_countries_can_be_chosen(tmp_path: Path) -> None:

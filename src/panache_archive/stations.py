@@ -71,7 +71,8 @@ D152): Turkey's -9999 on 14 % of its NO₂ days and 20 % of its ozone days, days
 MIN_HOURS: Final = 18
 """Valid hours a UTC day needs for a daily mean (75 %), as CAMS's daily means (Panache's D69)."""
 FILE_HOURS_AHEAD_OF_UTC: Final = np.timedelta64(1, "h")
-"""Every file's hours start at UTC+1 (Panache's D70)."""
+"""The files' hours start at UTC+1 (Panache's D70), but in some countries, whose validated days are
+kept as they are: they move by 0 to 2 %, without bias (Panache's D226, D240)."""
 DOWNLOADS: Final = 8
 USER_AGENT: Final = "panache-archive (+https://github.com/AdrienJKTH/panache-archive)"
 """discomap.eea.europa.eu answers 403 to urllib's own User-Agent."""
@@ -87,6 +88,8 @@ logger = logging.getLogger(__name__)
 type Read = Callable[[urllib.request.Request | str], bytes]
 type Screen = Callable[[NDArray[np.datetime64], NDArray[np.float64]], NDArray[np.bool_]]
 """Which of a point's values to keep, given their UTC start times (ascending) and values."""
+type ToUtc = Callable[[str, NDArray[np.datetime64]], NDArray[np.datetime64]]
+"""The UTC starts of a sampling point's hours, given its name and the starts its file writes."""
 
 
 class Pollutant(StrEnum):
@@ -204,14 +207,25 @@ def list_files(
     return sorted(found)
 
 
-def daily_means(content: bytes, statistic: str = MEAN, screen: Screen | None = None) -> PointDays:
+def from_utc_plus_1(_sampling_point: str, starts: NDArray[np.datetime64]) -> NDArray[np.datetime64]:
+    """The UTC starts of hours written at UTC+1, as the files are meant to be."""
+    return starts - FILE_HOURS_AHEAD_OF_UTC
+
+
+def daily_means(
+    content: bytes,
+    statistic: str = MEAN,
+    screen: Screen | None = None,
+    to_utc: ToUtc = from_utc_plus_1,
+) -> PointDays:
     """A file's daily values: each UTC day's mean, from at least `MIN_HOURS` valid hours, or its
     maximum 8-hour mean (`MAX_8H_MEAN`), from enough valid 8-hour means (`daily`). A mean's days
     without enough hours take the value the file reports for the day, if any.
 
     A value the file flags valid but beyond `NOT_MEASURED` is left out, as an invalid one. An hour
     the file holds twice counts once, with its first value. `screen`, when given, drops
-    the hours and the reported days' values it does not keep, before any statistic.
+    the hours and the reported days' values it does not keep, before any statistic. `to_utc` reads
+    the file's clock.
     """
     table = pq.read_table(
         io.BytesIO(content),
@@ -222,7 +236,8 @@ def daily_means(content: bytes, statistic: str = MEAN, screen: Screen | None = N
         raise ValueError(f"a file should hold one sampling point, not {sorted(map(str, names))}")
     # "FR/SPO-FR01011_6001": the namespace, then the point as the metadata name it.
     sampling_point = str(names.pop()).rsplit("/", 1)[-1]
-    starts = table["Start"].cast(pa.timestamp("s")).to_numpy() - FILE_HOURS_AHEAD_OF_UTC
+    written = table["Start"].cast(pa.timestamp("s")).to_numpy()
+    starts = to_utc(sampling_point, written)
     values = table["Value"].cast(pa.float64()).to_numpy(zero_copy_only=False)
     values = np.asarray(values, dtype=np.float64)
     aggregation = table["AggType"].to_numpy(zero_copy_only=False)
@@ -242,7 +257,7 @@ def daily_means(content: bytes, statistic: str = MEAN, screen: Screen | None = N
     if statistic == MAX_8H_MEAN:
         return from_hours
     reported = valid & (aggregation == DAILY)
-    named = (starts[reported] + FILE_HOURS_AHEAD_OF_UTC).astype("datetime64[D]")
+    named = written[reported].astype("datetime64[D]")
     daily = values[reported]
     if screen is not None:
         kept = screen(starts[reported], daily)
