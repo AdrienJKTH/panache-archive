@@ -14,6 +14,7 @@ import time
 import urllib.request
 import zipfile
 import zlib
+from http.client import HTTPException
 from io import RawIOBase
 from pathlib import Path
 
@@ -34,6 +35,11 @@ LONDON = {
 }
 LOCAL_HEADER = struct.Struct("<4s5H3I2H")
 CHUNK = 1 << 20
+CUT = (OSError, HTTPException)
+"""What a download that stops before its end raises."""
+CUTS = 6
+"""Cuts in a row that bring nothing, before giving up."""
+PAUSE = 10  # seconds
 
 
 def opened(url: str, first: int, last: int):
@@ -41,10 +47,10 @@ def opened(url: str, first: int, last: int):
         try:
             headers = {"Range": f"bytes={first}-{last}", "User-Agent": "panache-archive"}
             return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120)
-        except OSError:
+        except CUT:
             if attempt == 5:
                 raise
-            time.sleep(10 * (attempt + 1))
+            time.sleep(PAUSE * (attempt + 1))
     raise AssertionError
 
 
@@ -80,26 +86,33 @@ class Remote(RawIOBase):
 
 
 def extract(url: str, held: zipfile.ZipInfo, target: Path) -> None:
-    """One file of a remote zip, in one range, checked by its size and CRC."""
+    """One file of a remote zip, checked by its size and CRC. A cut download goes on from the byte
+    it stopped at: the largest file takes minutes, and Zenodo cuts some of them."""
     remote = Remote(url)
     remote.seek(held.header_offset)
     *_, name, extra = LOCAL_HEADER.unpack(remote.read(LOCAL_HEADER.size))
     first = held.header_offset + LOCAL_HEADER.size + name + extra
-    for attempt in range(4):
-        inflate = zlib.decompressobj(-15) if held.compress_type else None
-        crc = size = 0
-        with opened(url, first, first + held.compress_size - 1) as answer, target.open("wb") as out:
+    inflate = zlib.decompressobj(-15) if held.compress_type else None
+    taken = crc = size = cuts = 0
+    with target.open("wb") as out:
+        while taken < held.compress_size:
+            before = taken
             try:
-                while chunk := answer.read(CHUNK):
-                    data = inflate.decompress(chunk) if inflate else chunk
-                    out.write(data)
-                    crc, size = zlib.crc32(data, crc), size + len(data)
-            except OSError as error:
-                print(f"cut, again: {error!r}", flush=True)
-        if (size, crc) == (held.file_size, held.CRC):
-            return
-        time.sleep(15 * (attempt + 1))
-    raise SystemExit(f"{held.filename} was not downloaded whole")
+                with opened(url, first + taken, first + held.compress_size - 1) as answer:
+                    while chunk := answer.read(CHUNK):
+                        taken += len(chunk)
+                        data = inflate.decompress(chunk) if inflate else chunk
+                        out.write(data)
+                        crc, size = zlib.crc32(data, crc), size + len(data)
+            except CUT as error:
+                print(f"cut at {taken} of {held.compress_size}: {type(error).__name__}", flush=True)
+            if taken < held.compress_size:
+                cuts = cuts + 1 if taken == before else 0
+                if cuts == CUTS:
+                    raise SystemExit(f"{held.filename}: nothing more after {taken} bytes")
+                time.sleep(PAUSE * (cuts + 1))
+    if (size, crc) != (held.file_size, held.CRC):
+        raise SystemExit(f"{held.filename} was not downloaded whole")
 
 
 def main(folder: Path) -> None:
