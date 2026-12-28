@@ -1,6 +1,6 @@
 name: Rival maps
 
-# Panache's D251: its NO2 maps beside other producers' (CHROMAP over Europe, London's inventory,
+# Panache's D253: its NO2 maps beside other producers' (CHROMAP over Europe, London's inventory,
 # RIVM's of the Netherlands), at the passive tubes of nine cities or areas nobody of ours learnt
 # from, scored by the tube check's own code (`panache-rival-maps`). The scores go to the private
 # dataset (Panache's D114), never to this public repository's logs, summaries or artifacts.

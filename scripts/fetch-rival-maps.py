@@ -1,4 +1,4 @@
-"""Fetches other producers' annual NO2 maps for Panache's comparison (Panache's D251), only the
+"""Fetches other producers' annual NO2 maps for Panache's comparison (Panache's D253), only the
 files needed out of each remote zip, by HTTP ranges:
 
 - CHROMAP v1.0 (Ineris, CC BY 4.0, https://zenodo.org/records/24775710), each year's NetCDF file
